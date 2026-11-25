@@ -81,11 +81,12 @@ class BalanceService {
   }) async {
     if (fromUserId == toUserId || deltaAmount == 0) return;
     try {
-      final existing = await supabase
+      final existingList = await supabase
           .from('balances')
           .select('*')
           .or('and(from_user_id.eq.$fromUserId,to_user_id.eq.$toUserId),and(from_user_id.eq.$toUserId,to_user_id.eq.$fromUserId)')
-          .maybeSingle();
+          .limit(1);
+      final existing = existingList.isNotEmpty ? existingList.first : null;
 
       if (existing == null) {
         // A settlement (negative delta) that finds no existing row means

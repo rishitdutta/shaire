@@ -198,13 +198,13 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                       radius: 16,
                       backgroundColor: isSelected
                           ? Theme.of(context).colorScheme.primaryContainer
-                          : Colors.grey.shade300,
+                          : Theme.of(context).colorScheme.surfaceContainerHighest,
                       child: Icon(
                         contact['isGroup'] == true ? Icons.group : Icons.person,
                         size: 18,
                         color: isSelected
                             ? Theme.of(context).colorScheme.primary
-                            : Colors.grey.shade700,
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                     title: Text(
@@ -216,7 +216,7 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                     ),
                     subtitle: Text(
                       contact['isGroup'] == true
-                          ? 'Group'
+                          ? 'Group • Tap to add members'
                           : (contact['is_custom'] == true
                               ? 'Friend (Name only)'
                               : 'Friend'),
@@ -276,7 +276,7 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
             ),
           ],
 
-          Divider(height: 32, color: Theme.of(context).dividerColor),
+          const SizedBox(height: 20),
         ],
       ),
     );

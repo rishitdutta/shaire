@@ -107,7 +107,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
 
       // Fetch predictions in the background without blocking the expenses UI
       if (predictionProvider.needsRefresh) {
-        predictionProvider.fetchPredictions(expenseProvider.expenses);
+        predictionProvider.fetchPredictions(expenseProvider.expenses.where((e) => e.splitType != 'settlement').toList());
       }
     } catch (e) {
       LoggerService.error(
@@ -130,7 +130,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
           Provider.of<PredictionProvider>(context, listen: false);
       await expenseProvider.fetchExpenses(force: true);
 
-      await predictionProvider.fetchPredictions(expenseProvider.expenses,
+      await predictionProvider.fetchPredictions(expenseProvider.expenses.where((e) => e.splitType != 'settlement').toList(),
           forceRefresh: true);
 
       if (!mounted) return;
@@ -141,7 +141,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
     }
   }
 
-  void _processExpensesData(List<Expense> expenses) {
+  void _processExpensesData(List<Expense> allExpenses) {
+    final expenses = allExpenses
+        .where((e) => e.splitType != 'settlement')
+        .toList();
     _lastProcessedExpenses = expenses;
     final now = DateTime.now();
 
@@ -797,14 +800,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
               '$_highestCategory is your biggest expense category overall.',
               'Consider setting a budget for this category.',
             ),
-            Divider(color: Theme.of(context).dividerColor),
+            const SizedBox(height: 12),
             _buildInsightTile(
               context,
               Icons.trending_down,
               'You\'ve spent least on $_lowestCategory recently.',
               'Great work on controlling these expenses!',
             ),
-            if (hasNoExpenses) Divider(color: Theme.of(context).dividerColor),
+            if (hasNoExpenses) const SizedBox(height: 12),
             if (hasNoExpenses)
               _buildInsightTile(
                 context,

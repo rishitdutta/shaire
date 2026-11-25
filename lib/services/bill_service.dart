@@ -1,11 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'env_config.dart';
 import 'logger_service.dart';
 
 class BillService {
-  static const String _defaultGeminiApiKey =
-      String.fromEnvironment('GEMINI_API_KEY');
+  static String get _defaultGeminiApiKey => EnvConfig.geminiApiKey;
   final String _apiKey;
 
   BillService({String? apiKey}) : _apiKey = apiKey ?? _defaultGeminiApiKey;

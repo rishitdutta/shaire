@@ -74,9 +74,12 @@ class _FriendSelectionWidgetState extends State<FriendSelectionWidget> {
                 itemBuilder: (context, index) {
                   final friend = filteredFriends[index];
                   // The key issue is here - your data structure uses 'id', not 'user_id'
-                  final friendId = friend['id']?.toString() ??
+                  final friendId = friend['linked_user_id']?.toString() ??
+                      friend['id']?.toString() ??
                       friend['user_id']?.toString() ??
                       '';
+                  final isNameOnly = friend['is_custom'] == true &&
+                      friend['linked_user_id'] == null;
 
                   final isSelected = _selectedFriendIds.contains(friendId);
 
@@ -100,7 +103,7 @@ class _FriendSelectionWidgetState extends State<FriendSelectionWidget> {
                     },
                     title: Text(
                         friend['full_name'] ?? friend['username'] ?? 'Unknown'),
-                    subtitle: Text('@${friend['username'] ?? ''}'),
+                    subtitle: Text(isNameOnly ? 'Name only' : '@${friend['username'] ?? ''}'),
                     secondary: CircleAvatar(
                       backgroundImage: friend['avatar_url'] != null
                           ? NetworkImage(friend['avatar_url'])

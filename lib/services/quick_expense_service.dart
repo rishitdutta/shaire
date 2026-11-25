@@ -1,7 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../database/balance.dart';
 import '../database/notifications.dart';
 import 'custom_friend_balance_service.dart';
+import 'data_cache.dart';
 import 'logger_service.dart';
 
 class QuickExpenseService {
@@ -136,14 +136,8 @@ class QuickExpenseService {
 
     // 4. Update balances
     if (!isUnlinkedCustom) {
-      // Registered or linked user
-      final balanceService = BalanceService();
-      await balanceService.adjustBalance(
-        fromUserId: user.id,
-        toUserId: targetUserId,
-        deltaAmount: paidByYou ? amount : -amount,
-        currency: currencyCode,
-      );
+      // Registered or linked user: overall balances are derived server-side
+      // from expense_participants + payments via get_user_overall_balances().
 
       // 5. Send in-app notification to the friend
       try {
@@ -187,6 +181,9 @@ class QuickExpenseService {
       );
     }
 
+    DataCache.instance.invalidate('expenses');
+    DataCache.instance.invalidate('overall_balances');
+    DataCache.instance.invalidate('friends_and_requests');
     LoggerService.info(
         'Quick expense $expenseId created with $friendName ($amount)');
     return true;

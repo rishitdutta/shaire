@@ -177,15 +177,19 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
       }
 
       if (mounted) {
-        // Refresh feeds
+        // Force-refresh feeds & balances while spinner is visible before closing
         try {
-          Provider.of<FriendProvider>(context, listen: false)
-              .fetchFriendsAndRequests();
-        } catch (_) {}
-        try {
-          Provider.of<ExpenseProvider>(context, listen: false).fetchExpenses();
+          await Future.wait([
+            Provider.of<FriendProvider>(context, listen: false)
+                .fetchFriendsAndRequests(force: true),
+            Provider.of<ExpenseProvider>(context, listen: false)
+                .fetchExpenses(force: true),
+            Provider.of<ExpenseProvider>(context, listen: false)
+                .fetchUserOverallBalances(force: true),
+          ]);
         } catch (_) {}
 
+        if (!mounted) return;
         Navigator.pop(context); // Close modal
         widget.onExpenseAdded?.call();
 

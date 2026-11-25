@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/auth_service.dart';
@@ -34,6 +35,9 @@ class _AuthScreenState extends State<AuthScreen> {
           Supabase.instance.client.auth.onAuthStateChange.listen((data) {
         if (data.event == AuthChangeEvent.passwordRecovery && mounted) {
           _showSetNewPasswordSheet();
+        } else if (data.event == AuthChangeEvent.signedIn && mounted) {
+          Navigator.of(context)
+              .pushNamedAndRemoveUntil('/', (route) => false);
         }
       });
     } catch (_) {}
@@ -88,6 +92,8 @@ class _AuthScreenState extends State<AuthScreen> {
         email: email,
         password: password,
         data: {'username': username},
+        emailRedirectTo:
+            kIsWeb ? null : 'io.supabase.shaire://login-callback/',
       );
 
       // When Supabase email confirmations are enabled and the email is already registered,

@@ -82,7 +82,7 @@ class SplitOptionsWidget extends StatelessWidget {
           ),
         ),
 
-        Divider(height: 32, color: Theme.of(context).dividerColor),
+        const SizedBox(height: 20),
       ],
     );
   }
@@ -151,8 +151,44 @@ class SplitOptionsWidget extends StatelessWidget {
       text: (totalAmount / (selectedContacts.length + 1)).toStringAsFixed(2),
     );
 
+    double assigned =
+        double.tryParse(individualAmountControllers['you']?.text ?? '') ?? 0.0;
+    for (final c in selectedContacts) {
+      final id = c['id'].toString();
+      assigned +=
+          double.tryParse(individualAmountControllers[id]?.text ?? '') ?? 0.0;
+    }
+    final remaining = totalAmount - assigned;
+    final isBalanced = remaining.abs() < 0.01;
+
     return ListView(
       children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8.0),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Chip(
+              visualDensity: VisualDensity.compact,
+              backgroundColor: isBalanced
+                  ? Theme.of(context).colorScheme.primaryContainer
+                  : Theme.of(context).colorScheme.errorContainer,
+              label: Text(
+                isBalanced
+                    ? 'Balanced ✓'
+                    : (remaining > 0
+                        ? 'Remaining: ${currencyProvider.format(remaining)}'
+                        : 'Over by: ${currencyProvider.format(-remaining)}'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: isBalanced
+                      ? Theme.of(context).colorScheme.onPrimaryContainer
+                      : Theme.of(context).colorScheme.onErrorContainer,
+                ),
+              ),
+            ),
+          ),
+        ),
         // Current user (you)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -245,8 +281,44 @@ class SplitOptionsWidget extends StatelessWidget {
       text: ((defaultPercentage / 100) * totalAmount).toStringAsFixed(2),
     );
 
+    double totalPct =
+        double.tryParse(individualPercentControllers['you']?.text ?? '') ?? 0.0;
+    for (final c in selectedContacts) {
+      final id = c['id'].toString();
+      totalPct +=
+          double.tryParse(individualPercentControllers[id]?.text ?? '') ?? 0.0;
+    }
+    final remPct = 100.0 - totalPct;
+    final pctBalanced = remPct.abs() < 0.1;
+
     return ListView(
       children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8.0),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Chip(
+              visualDensity: VisualDensity.compact,
+              backgroundColor: pctBalanced
+                  ? Theme.of(context).colorScheme.primaryContainer
+                  : Theme.of(context).colorScheme.errorContainer,
+              label: Text(
+                pctBalanced
+                    ? '100% Allocated ✓'
+                    : (remPct > 0
+                        ? 'Remaining: ${remPct.toStringAsFixed(1)}%'
+                        : 'Over by: ${(-remPct).toStringAsFixed(1)}%'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: pctBalanced
+                      ? Theme.of(context).colorScheme.onPrimaryContainer
+                      : Theme.of(context).colorScheme.onErrorContainer,
+                ),
+              ),
+            ),
+          ),
+        ),
         // Current user (you)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8.0),

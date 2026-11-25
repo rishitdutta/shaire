@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart';
+import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart'; // <-- Import
 import '../providers/group_provider.dart'; // <-- Import
 import '../widgets/friend_selection_widget.dart';
@@ -92,11 +93,7 @@ class _GroupsScreenState extends State<GroupsScreen>
         automaticallyImplyLeading: false,
         backgroundColor: primaryColor,
         iconTheme: IconThemeData(color: onPrimaryColor),
-        title: Text(
-          'Friends & Groups',
-          style: TextStyle(color: onPrimaryColor),
-        ),
-        centerTitle: true,
+        toolbarHeight: 0,
         elevation: 0,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(kTextTabBarHeight),
@@ -192,14 +189,21 @@ class _GroupsScreenState extends State<GroupsScreen>
 
     final List<Map<String, dynamic>> pendingRequests =
         friendProvider.pendingReceived;
+    final List<Map<String, dynamic>> pendingSent = friendProvider.pendingSent;
     final List<Map<String, dynamic>> filteredFriends = friendProvider.friends
         .where((friend) => (friend['full_name'] ?? friend['username'] ?? '')
             .toLowerCase()
             .contains(_searchQuery.toLowerCase()))
         .toList();
 
+    final bool hasPending =
+        pendingRequests.isNotEmpty || pendingSent.isNotEmpty;
     final List<Map<String, dynamic>> displayItems = [
+      if (hasPending) {'_type': 'header', 'title': 'Pending Invites'},
       ...pendingRequests.map((req) => {...req, '_type': 'pending'}),
+      ...pendingSent.map((req) => {...req, '_type': 'pending_sent'}),
+      if (filteredFriends.isNotEmpty)
+        {'_type': 'header', 'title': 'Friends'},
       ...filteredFriends.map((friend) => {...friend, '_type': 'friend'}),
     ];
 
@@ -222,14 +226,34 @@ class _GroupsScreenState extends State<GroupsScreen>
                     title: 'No matches',
                     message: 'No friends found matching “$_searchQuery”.',
                   )
-                : ListView.builder(
-                    padding: const EdgeInsets.only(bottom: 80),
+                : RefreshIndicator(
+                    onRefresh: () =>
+                        friendProvider.fetchFriendsAndRequests(force: true),
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.only(bottom: 80),
                     itemCount: itemCount,
                     itemBuilder: (_, index) {
                       final item = displayItems[index];
                       final itemType = item['_type'];
 
-                      if (itemType == 'pending') {
+                      if (itemType == 'header') {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+                          child: Text(
+                            item['title'] as String,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleSmall
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        );
+                      } else if (itemType == 'pending') {
                         final sender = item['sender_profile'] ?? {};
                         final friendshipId = item['friendship_id'] as int;
                         return Card(
@@ -325,6 +349,56 @@ class _GroupsScreenState extends State<GroupsScreen>
                             ),
                           ),
                         );
+                      } else if (itemType == 'pending_sent') {
+                        final receiver = item['receiver_profile'] ?? {};
+                        final friendshipId = item['friendship_id'] as int;
+                        return Card(
+                          margin: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 4),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            leading: CircleAvatar(
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest,
+                              child: Icon(
+                                Icons.schedule_send_outlined,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                            ),
+                            title: Text(receiver['full_name'] ??
+                                receiver['username'] ??
+                                'Invited user'),
+                            subtitle: const Text('Invite pending'),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                try {
+                                  await friendProvider
+                                      .cancelFriendRequest(friendshipId);
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content: Text('Invite cancelled')),
+                                  );
+                                } catch (e) {
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Error: $e')),
+                                  );
+                                }
+                              },
+                              child: const Text('Cancel'),
+                            ),
+                          ),
+                        );
                       } else if (itemType == 'friend') {
                         final friendId = item['id'].toString();
                         final isCustom = item['is_custom'] == true;
@@ -374,8 +448,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                                           .surfaceContainerHighest,
                                       borderRadius: BorderRadius.circular(4),
                                     ),
-                                    child: const Text(
-                                      'Name only',
+                                    child: Text(
+                                      item['link_pending'] == true ? 'Link pending' : 'Name only',
                                       style: TextStyle(
                                           fontSize: 10,
                                           fontWeight: FontWeight.w500),
@@ -429,12 +503,22 @@ class _GroupsScreenState extends State<GroupsScreen>
                                 friend: item,
                                 onFriendDeleted: () {
                                   if (mounted) {
-                                    friendProvider.fetchFriendsAndRequests();
+                                    friendProvider.fetchFriendsAndRequests(
+                                        force: true);
+                                    Provider.of<ExpenseProvider>(context,
+                                            listen: false)
+                                        .fetchUserOverallBalances(force: true);
                                   }
                                 },
                                 onExpenseAdded: () {
                                   if (mounted) {
-                                    friendProvider.fetchFriendsAndRequests();
+                                    friendProvider.fetchFriendsAndRequests(
+                                        force: true);
+                                    final exp = Provider.of<ExpenseProvider>(
+                                        context,
+                                        listen: false);
+                                    exp.fetchUserOverallBalances(force: true);
+                                    exp.fetchExpenses(force: true);
                                   }
                                 },
                               );
@@ -446,6 +530,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                       }
                     },
                   ),
+                ),
         Positioned(
           right: 16,
           bottom: 16,
@@ -492,8 +577,11 @@ class _GroupsScreenState extends State<GroupsScreen>
                     title: 'No matches',
                     message: 'No groups found matching “$_searchQuery”.',
                   )
-                : ListView.builder(
-                    padding: const EdgeInsets.only(bottom: 150),
+                : RefreshIndicator(
+                    onRefresh: () => groupProvider.fetchGroups(force: true),
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.only(bottom: 150),
                     itemCount: itemCount,
                     itemBuilder: (context, index) {
                       final group = filteredGroups[index];
@@ -527,34 +615,25 @@ class _GroupsScreenState extends State<GroupsScreen>
                               ),
                             );
                           },
+                          onLongPress: () {
+                            HapticFeedback.lightImpact();
+                            _showGroupOptionsSheet(groupProvider, group);
+                          },
                         ),
                       );
                     },
                   ),
+                ),
         Positioned(
           right: 16,
           bottom: 16,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              FloatingActionButton(
-                heroTag: 'joinGroupFab',
-                tooltip: 'Join Group',
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                onPressed: () => _showJoinGroupDialog(groupProvider),
-                child: const Icon(Icons.group_add),
-              ),
-              const SizedBox(height: 16),
-              FloatingActionButton(
-                heroTag: 'createGroupFab',
-                tooltip: 'Create Group',
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                onPressed: () => _showCreateGroupDialog(groupProvider),
-                child: const Icon(Icons.create),
-              ),
-            ],
+          child: FloatingActionButton(
+            heroTag: 'groupActionsFab',
+            tooltip: 'Create or Join Group',
+            backgroundColor: primaryColor,
+            foregroundColor: onPrimaryColor,
+            onPressed: () => _showGroupActionSheet(groupProvider),
+            child: const Icon(Icons.add),
           ),
         ),
       ],
@@ -611,6 +690,223 @@ class _GroupsScreenState extends State<GroupsScreen>
         ),
       ),
     );
+  }
+
+  void _showGroupActionSheet(GroupProvider groupProvider) {
+    showModalBottomSheet(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add_circle_outline),
+              title: const Text('Create Group'),
+              subtitle: const Text('Start a new group with friends'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _showCreateGroupDialog(groupProvider);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.group_add_outlined),
+              title: const Text('Join with Invite Code'),
+              subtitle: const Text('Enter a code shared by a friend'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _showJoinGroupDialog(groupProvider);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+
+
+  void _showGroupOptionsSheet(
+      GroupProvider groupProvider, Map<String, dynamic> group) {
+    final int groupId = group['id'] as int;
+    final String currentName = group['name']?.toString() ?? 'Unnamed Group';
+    final bool isAdmin = group['is_admin'] == true;
+
+    showModalBottomSheet(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                currentName,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            if (isAdmin) ...[
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Edit Group Name'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _showEditGroupNameDialog(groupProvider, groupId, currentName);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.delete_outline,
+                    color: AppSemanticColors.negative(context)),
+                title: Text(
+                  'Delete Group',
+                  style: TextStyle(color: AppSemanticColors.negative(context)),
+                ),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _showDeleteGroupDialog(groupProvider, groupId, currentName);
+                },
+              ),
+            ] else
+              ListTile(
+                leading: Icon(Icons.exit_to_app,
+                    color: AppSemanticColors.negative(context)),
+                title: Text(
+                  'Leave Group',
+                  style: TextStyle(color: AppSemanticColors.negative(context)),
+                ),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _showLeaveGroupDialog(groupProvider, groupId, currentName);
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showLeaveGroupDialog(
+      GroupProvider groupProvider, int groupId, String groupName) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Leave Group'),
+        content: Text('Are you sure you want to leave "$groupName"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppSemanticColors.negativeFill,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('LEAVE'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      try {
+        await groupProvider.leaveGroup(groupId);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Left group')),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error leaving group: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _showEditGroupNameDialog(
+      GroupProvider groupProvider, int groupId, String currentName) async {
+    final controller = TextEditingController(text: currentName);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Group Name'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(labelText: 'Group Name'),
+          autofocus: true,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('SAVE'),
+          ),
+        ],
+      ),
+    );
+
+    final newName = controller.text.trim();
+    controller.dispose();
+
+    if (confirmed == true && newName.isNotEmpty && mounted) {
+      try {
+        await groupProvider.updateGroupName(groupId, newName);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Group name updated')),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error updating group: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _showDeleteGroupDialog(
+      GroupProvider groupProvider, int groupId, String groupName) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Group'),
+        content: Text(
+            'Are you sure you want to delete "$groupName"? This action cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppSemanticColors.negativeFill,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      try {
+        await groupProvider.deleteGroup(groupId);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Group deleted')),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error deleting group: $e')),
+        );
+      }
+    }
   }
 
   void _showAddFriendDialog(FriendProvider friendProvider) {
@@ -774,8 +1070,27 @@ class _GroupsScreenState extends State<GroupsScreen>
                               await groupProvider.createGroup(name, null);
 
                           if (selectedFriends.isNotEmpty) {
+                            final fp = Provider.of<FriendProvider>(context,
+                                listen: false);
+                            final customIds = <String>{};
+                            for (final sid in selectedFriends) {
+                              final match = fp.friends
+                                  .where((f) =>
+                                      (f['linked_user_id'] ?? f['id'])
+                                          .toString() ==
+                                      sid)
+                                  .firstOrNull;
+                              if (match != null &&
+                                  match['is_custom'] == true &&
+                                  match['linked_user_id'] == null) {
+                                customIds.add(sid);
+                              }
+                            }
                             await groupProvider.addMembersToGroup(
-                                groupId, selectedFriends);
+                              groupId,
+                              selectedFriends,
+                              customFriendIds: customIds,
+                            );
                           }
 
                           if (dialogCtx.mounted) Navigator.pop(dialogCtx);

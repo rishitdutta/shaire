@@ -183,10 +183,10 @@ class AppTheme {
     ),
     scaffoldBackgroundColor: _lightBackgroundColor,
     cardColor: _lightCardColor,
-    dividerColor: _lightDividerColor,
-    dividerTheme: const DividerThemeData(
-      color: _lightDividerColor,
-      thickness: 1,
+    dividerColor: _lightDividerColor.withValues(alpha: 0.45),
+    dividerTheme: DividerThemeData(
+      color: _lightDividerColor.withValues(alpha: 0.45),
+      thickness: 0.6,
       space: 1,
     ),
     appBarTheme: AppBarTheme(
@@ -229,6 +229,37 @@ class AppTheme {
           fontWeight: FontWeight.w600,
           fontSize: 16,
         ),
+      ),
+    ),
+    datePickerTheme: DatePickerThemeData(
+      backgroundColor: _lightCardColor,
+      surfaceTintColor: Colors.transparent,
+      headerBackgroundColor: primaryColor,
+      headerForegroundColor: _lightOnPrimaryColor,
+      rangePickerBackgroundColor: _lightCardColor,
+      rangePickerSurfaceTintColor: Colors.transparent,
+      rangePickerHeaderBackgroundColor: primaryColor,
+      rangePickerHeaderForegroundColor: _lightOnPrimaryColor,
+      rangeSelectionBackgroundColor: accentColor.withValues(alpha: 0.45),
+      dayForegroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return _lightOnPrimaryColor;
+        if (states.contains(WidgetState.disabled)) {
+          return _lightTextSecondaryColor.withValues(alpha: 0.4);
+        }
+        return _lightTextPrimaryColor;
+      }),
+      dayBackgroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return primaryColor;
+        return null;
+      }),
+      todayForegroundColor: WidgetStateProperty.all(_lightOnPrimaryColor),
+      todayBorder: const BorderSide(color: Color(0xFF477326), width: 1.5),
+      confirmButtonStyle: TextButton.styleFrom(
+        foregroundColor: const Color(0xFF477326),
+        textStyle: GoogleFonts.inter(fontWeight: FontWeight.w600),
+      ),
+      cancelButtonStyle: TextButton.styleFrom(
+        foregroundColor: _lightTextSecondaryColor,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
@@ -395,10 +426,10 @@ class AppTheme {
     ),
     scaffoldBackgroundColor: _darkBackgroundColor,
     cardColor: _darkCardColor,
-    dividerColor: _darkDividerColor,
-    dividerTheme: const DividerThemeData(
-      color: _darkDividerColor,
-      thickness: 1,
+    dividerColor: _darkDividerColor.withValues(alpha: 0.35),
+    dividerTheme: DividerThemeData(
+      color: _darkDividerColor.withValues(alpha: 0.35),
+      thickness: 0.6,
       space: 1,
     ),
     appBarTheme: AppBarTheme(
@@ -426,6 +457,37 @@ class AppTheme {
       ThemeData.dark().textTheme,
       _darkTextPrimaryColor,
       _darkTextSecondaryColor,
+    ),
+    datePickerTheme: DatePickerThemeData(
+      backgroundColor: _darkCardColor,
+      surfaceTintColor: Colors.transparent,
+      headerBackgroundColor: const Color(0xFF2A2E28),
+      headerForegroundColor: _darkTextPrimaryColor,
+      rangePickerBackgroundColor: _darkCardColor,
+      rangePickerSurfaceTintColor: Colors.transparent,
+      rangePickerHeaderBackgroundColor: const Color(0xFF2A2E28),
+      rangePickerHeaderForegroundColor: _darkTextPrimaryColor,
+      rangeSelectionBackgroundColor: primaryColor.withValues(alpha: 0.25),
+      dayForegroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return _lightOnPrimaryColor;
+        if (states.contains(WidgetState.disabled)) {
+          return _darkTextSecondaryColor.withValues(alpha: 0.4);
+        }
+        return _darkTextPrimaryColor;
+      }),
+      dayBackgroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return primaryColor;
+        return null;
+      }),
+      todayForegroundColor: WidgetStateProperty.all(primaryColor),
+      todayBorder: const BorderSide(color: primaryColor, width: 1.5),
+      confirmButtonStyle: TextButton.styleFrom(
+        foregroundColor: primaryColor,
+        textStyle: GoogleFonts.inter(fontWeight: FontWeight.w600),
+      ),
+      cancelButtonStyle: TextButton.styleFrom(
+        foregroundColor: _darkTextSecondaryColor,
+      ),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(

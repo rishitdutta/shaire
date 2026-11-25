@@ -173,6 +173,61 @@ class CustomFriendBalanceService {
     }
   }
 
+  /// Removes deleted expense IDs from all local custom-friend histories and
+  /// reverses their balance impact so name-only friend deletes stay accurate.
+  static Future<void> removeExpensesByIds(Set<int> expenseIds) async {
+    if (expenseIds.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs
+          .getKeys()
+          .where((k) => k.startsWith(_expensesKeyPrefix))
+          .toList();
+      for (final key in keys) {
+        final raw = prefs.getString(key);
+        if (raw == null || raw.isEmpty) continue;
+        final customFriendId = key.substring(_expensesKeyPrefix.length);
+        final list = (jsonDecode(raw) as List<dynamic>)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+
+        double reverseDelta = 0.0;
+        final remaining = <Map<String, dynamic>>[];
+        bool changed = false;
+
+        for (final item in list) {
+          final eid = (item['expense_id'] as num?)?.toInt();
+          if (eid != null && eid > 0 && expenseIds.contains(eid)) {
+            changed = true;
+            if (item['is_settlement'] != true) {
+              final paidByYou = item['paid_by_you'] == true;
+              final friendShare =
+                  (item['friend_share'] as num?)?.toDouble() ?? 0.0;
+              final yourShare =
+                  (item['your_share'] as num?)?.toDouble() ?? 0.0;
+              reverseDelta += paidByYou ? -friendShare : yourShare;
+            }
+          } else {
+            remaining.add(item);
+          }
+        }
+
+        if (changed) {
+          await prefs.setString(key, jsonEncode(remaining));
+          if (reverseDelta.abs() > 0.001) {
+            await adjustBalance(
+              customFriendId: customFriendId,
+              deltaAmount: reverseDelta,
+            );
+          }
+        }
+      }
+    } catch (e) {
+      LoggerService.warning(
+          'Failed to remove expenses from custom friend cache: $e');
+    }
+  }
+
   /// Clear all cached data for a custom friend when deleted
   static Future<void> clearFriendData(String customFriendId) async {
     try {

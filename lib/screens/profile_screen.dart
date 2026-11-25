@@ -1,14 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shaire/theme/theme.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/currency_provider.dart';
+import '../providers/expense_provider.dart';
+import '../providers/friend_provider.dart';
+import '../providers/group_provider.dart';
 import '../providers/user_provider.dart';
 import '../services/data_cache.dart';
+import '../services/data_export_service.dart';
 import '../services/realtime_service.dart';
 import 'edit_profile_screen.dart';
 import 'edit_payment_info_screen.dart';
+import 'logs_screen.dart';
+import 'logs_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -97,105 +104,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _buildProfileInfo(userData),
         const SizedBox(height: 24),
         _buildPaymentInfo(context, userData),
-        const SizedBox(height: 24),
-        _buildPreferencesCard(context),
         const SizedBox(height: 40), // Add space at the bottom
       ],
-    );
-  }
-
-  Widget _buildPreferencesCard(BuildContext context) {
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-              child: Text('Preferences',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleLarge
-                      ?.copyWith(fontWeight: FontWeight.w600)),
-            ),
-            Consumer<ThemeNotifier>(
-              builder: (context, themeNotifier, child) {
-                final isDark = themeNotifier.themeMode == ThemeMode.dark ||
-                    (themeNotifier.themeMode == ThemeMode.system &&
-                        MediaQuery.platformBrightnessOf(context) ==
-                            Brightness.dark);
-                return SwitchListTile(
-                  secondary: const Icon(Icons.brightness_6_outlined),
-                  title: const Text('Dark theme'),
-                  subtitle: const Text('Easier on the eyes at night'),
-                  value: isDark,
-                  onChanged: (_) {
-                    HapticFeedback.selectionClick();
-                    themeNotifier.toggleTheme();
-                  },
-                );
-              },
-            ),
-            Consumer<CurrencyProvider>(
-              builder: (context, currencyProvider, child) {
-                return ListTile(
-                  leading: const Icon(Icons.currency_exchange),
-                  title: const Text('Currency'),
-                  subtitle: Text(
-                      'Amounts shown with ${currencyProvider.currencySymbol}'),
-                  trailing: const Icon(Icons.unfold_more, size: 20),
-                  onTap: () async {
-                    final selected = await showModalBottomSheet<String>(
-                      context: context,
-                      builder: (sheetContext) => SafeArea(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.all(16.0),
-                              child: Text('Display currency',
-                                  style: Theme.of(sheetContext)
-                                      .textTheme
-                                      .titleMedium),
-                            ),
-                            ...CurrencyProvider.availableCurrencies.entries
-                                .map((entry) {
-                              final isSelected = entry.value ==
-                                  currencyProvider.currencySymbol;
-                              return ListTile(
-                                title: Text('${entry.key} (${entry.value})'),
-                                trailing: isSelected
-                                    ? Icon(
-                                        Icons.check_circle,
-                                        color: Theme.of(sheetContext)
-                                            .colorScheme
-                                            .primary,
-                                      )
-                                    : null,
-                                selected: isSelected,
-                                onTap: () =>
-                                    Navigator.pop(sheetContext, entry.key),
-                              );
-                            }),
-                            const SizedBox(height: 8),
-                          ],
-                        ),
-                      ),
-                    );
-                    if (selected != null) {
-                      currencyProvider.setCurrency(selected);
-                    }
-                  },
-                );
-              },
-            ),
-            const SizedBox(height: 4),
-          ],
-        ),
-      ),
     );
   }
 
@@ -370,15 +280,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 }
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool _isExporting = false;
+  bool _isResetting = false;
+
   Future<void> _signOut(BuildContext context) async {
     try {
       await Supabase.instance.client.auth.signOut();
-      // Never let the next account inherit this one's cached lists.
       DataCache.instance.reset();
       await RealtimeService.instance.stop();
-      // Redirect to root route (SplashScreen) which will handle auth state properly
       if (context.mounted) {
         Navigator.pushNamedAndRemoveUntil(context, '/', (route) => false);
       }
@@ -391,15 +308,204 @@ class SettingsScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _exportCsv() async {
+    if (_isExporting) return;
+    setState(() => _isExporting = true);
+    try {
+      final result = await DataExportService.exportExpensesToCsv(
+        expenseProvider: Provider.of<ExpenseProvider>(context, listen: false),
+        groupProvider: Provider.of<GroupProvider>(context, listen: false),
+      );
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Export Complete'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Exported ${result.rowCount} records to CSV.'),
+              const SizedBox(height: 10),
+              Text(
+                result.filePath,
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: result.csvContent));
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('CSV copied to clipboard')),
+                  );
+                }
+              },
+              child: const Text('COPY CSV'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('DONE'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Export failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isExporting = false);
+    }
+  }
+
+  Future<void> _confirmAndResetAccount() async {
+    final confirmController = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final matches = confirmController.text.trim().toUpperCase() == 'RESET';
+          return AlertDialog(
+            title: const Text('Reset Account Data'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'This permanently deletes all your expenses, settlements, friends, name-only friends, and group memberships. Your login account will remain active.',
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: confirmController,
+                  decoration: const InputDecoration(
+                    labelText: 'Type RESET to confirm',
+                    isDense: true,
+                  ),
+                  onChanged: (_) => setDialogState(() {}),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('CANCEL'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppSemanticColors.negativeFill,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: matches ? () => Navigator.pop(ctx, true) : null,
+                child: const Text('RESET ACCOUNT'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    confirmController.dispose();
+
+    if (confirmed != true || !mounted) return;
+    setState(() => _isResetting = true);
+
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) throw Exception('Not signed in');
+
+      bool rpcDone = false;
+      try {
+        await client.rpc('reset_user_account_data');
+        rpcDone = true;
+      } on PostgrestException catch (e) {
+        if (!e.message.contains('reset_user_account_data')) rethrow;
+      }
+
+      if (!rpcDone) {
+        await client.from('expense_participants').delete().eq('user_id', uid);
+        await client.from('expenses').delete().eq('created_by', uid);
+        await client
+            .from('payments')
+            .delete()
+            .or('from_user_id.eq.$uid,to_user_id.eq.$uid');
+        await client
+            .from('friendships')
+            .delete()
+            .or('user_id_1.eq.$uid,user_id_2.eq.$uid');
+        await client.from('custom_friends').delete().eq('user_id', uid);
+        await client.from('group_members').delete().eq('user_id', uid);
+        await client.from('notifications').delete().eq('user_id', uid);
+      }
+
+      // Clear local caches & custom-friend storage
+      final prefs = await SharedPreferences.getInstance();
+      final keysToRemove = prefs
+          .getKeys()
+          .where((k) =>
+              k == 'hiddenActivityIds' ||
+              k == 'expense_draft' ||
+              k.startsWith('custom_friend_'))
+          .toList();
+      for (final k in keysToRemove) {
+        await prefs.remove(k);
+      }
+
+      DataCache.instance.reset();
+
+      if (mounted) {
+        await Future.wait([
+          Provider.of<ExpenseProvider>(context, listen: false)
+              .fetchExpenses(force: true),
+          Provider.of<ExpenseProvider>(context, listen: false)
+              .fetchUserOverallBalances(force: true),
+          Provider.of<FriendProvider>(context, listen: false)
+              .fetchFriendsAndRequests(force: true),
+          Provider.of<GroupProvider>(context, listen: false)
+              .fetchGroups(force: true),
+        ]);
+      }
+
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Account data has been reset')),
+      );
+      Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Reset failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isResetting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Settings'),
       ),
       body: ListView(
+        padding: const EdgeInsets.all(16),
         children: [
-          ListTile(
+          Card(
+            child: Column(
+              children: [
+                ListTile(
             leading: const Icon(Icons.brightness_6),
             title: const Text('Dark Theme'),
             trailing: Consumer<ThemeNotifier>(
@@ -413,10 +519,8 @@ class SettingsScreen extends StatelessWidget {
               },
             ),
           ),
-          // Add currency selector in settings
           Consumer<CurrencyProvider>(
             builder: (context, currencyProvider, child) {
-              // Find current currency code
               final String currencyCode = CurrencyProvider
                   .availableCurrencies.entries
                   .firstWhere(
@@ -445,11 +549,75 @@ class SettingsScreen extends StatelessWidget {
               );
             },
           ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+            leading: const Icon(Icons.history),
+            title: const Text('Activity & App Logs'),
+            subtitle: const Text('View edit history and app diagnostics'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const LogsScreen()),
+              );
+            },
+          ),
           ListTile(
+            leading: const Icon(Icons.history),
+            title: const Text('Activity & App Logs'),
+            subtitle: const Text('View edit history and app diagnostics'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const LogsScreen()),
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.download_outlined),
+            title: const Text('Export Data (CSV)'),
+            subtitle: const Text('Save your expenses and settlements'),
+            trailing: _isExporting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.chevron_right),
+            onTap: _isExporting ? null : _exportCsv,
+          ),
+          ListTile(
+            leading: const Icon(Icons.restart_alt),
+            title: const Text('Reset Account'),
+            subtitle: const Text('Clear all expenses, friends, and groups'),
+            iconColor: theme.colorScheme.error,
+            textColor: theme.colorScheme.error,
+            trailing: _isResetting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
+            onTap: _isResetting ? null : _confirmAndResetAccount,
+          ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            child: ListTile(
             leading: const Icon(Icons.logout),
             title: const Text('Sign Out'),
-            iconColor: Theme.of(context).colorScheme.error,
-            textColor: Theme.of(context).colorScheme.error,
+            iconColor: theme.colorScheme.error,
+            textColor: theme.colorScheme.error,
             onTap: () {
               final rootContext = context;
               showDialog(
@@ -470,8 +638,6 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         child: const Text('Sign Out'),
                         onPressed: () {
-                          // Close the dialog first, then navigate from the
-                          // settings screen's context.
                           Navigator.of(dialogContext).pop();
                           _signOut(rootContext);
                         },
@@ -481,7 +647,9 @@ class SettingsScreen extends StatelessWidget {
                 },
               );
             },
+            ),
           ),
+          const SizedBox(height: 24),
         ],
       ),
     );

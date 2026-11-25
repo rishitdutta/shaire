@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shaire/providers/expense_provider.dart';
 import '../providers/currency_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/logger_service.dart';
-import '../widgets/loading_spinner.dart';
+import '../widgets/skeleton_loaders.dart';
 import '../services/expense_draft_service.dart';
+import '../services/offline_queue_service.dart';
+import '../services/offline_queue_service.dart';
 import '../database/expense.dart';
 import '../theme/theme.dart';
 import 'add_expense_screen.dart';
+import 'all_activity_screen.dart';
 import 'expense_details_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -25,9 +29,9 @@ class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin, RouteAware {
   late AnimationController _animationController;
   bool _hasLoadedOnce = false;
-  double _youGet = 0;
-  double _youOwe = 0;
   final Set<String> _hiddenActivityIds = {};
+  bool _selectionMode = false;
+  final Set<int> _selectedExpenseIds = {};
   ExpenseDraft? _activeDraft;
 
   @override
@@ -78,14 +82,10 @@ class _HomeScreenState extends State<HomeScreen>
       final expensesFuture = expenseProvider.fetchExpenses(force: force);
       final draftFuture = _checkDraft();
 
-      final results =
-          await Future.wait([balancesFuture, expensesFuture, draftFuture]);
-      final balances = results[0] as Map<String, double>;
+      await Future.wait([balancesFuture, expensesFuture, draftFuture]);
 
       if (!mounted) return;
       setState(() {
-        _youGet = balances['youGet'] ?? 0.0;
-        _youOwe = balances['youOwe'] ?? 0.0;
         _hasLoadedOnce = true;
       });
     } catch (e) {
@@ -157,6 +157,156 @@ class _HomeScreenState extends State<HomeScreen>
 
   // ── Activity rows ───────────────────────────────────────────────────────
 
+  Future<void> _confirmDeleteExpense(Expense expense) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Expense'),
+        content: Text(
+            'Delete "${expense.description}"? This will remove it from all balances.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppSemanticColors.negativeFill,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    final expProvider = Provider.of<ExpenseProvider>(context, listen: false);
+    final ok = await expProvider.deleteExpense(expense.id);
+    if (ok && mounted) {
+      await _fetchData(force: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Expense deleted')),
+        );
+      }
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not delete expense')),
+      );
+    }
+  }
+
+  void _showActivityContextMenu(Expense expense) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                expense.description,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.check_box_outlined),
+              title: const Text('Select'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  _selectionMode = true;
+                  _selectedExpenseIds.add(expense.id);
+                });
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('Hide from recent activity'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _hideActivity(expense.id.toString(), title: expense.description);
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.delete_outline,
+                  color: AppSemanticColors.negative(context)),
+              title: Text(
+                'Delete expense',
+                style: TextStyle(color: AppSemanticColors.negative(context)),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _confirmDeleteExpense(expense);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _selectionMode = false;
+      _selectedExpenseIds.clear();
+    });
+  }
+
+  Future<void> _confirmDeleteSelected(List<Expense> recentExpenses) async {
+    if (_selectedExpenseIds.isEmpty) return;
+    final count = _selectedExpenseIds.length;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete $count Expense${count == 1 ? '' : 's'}'),
+        content: Text(
+            'Delete $count selected expense${count == 1 ? '' : 's'}? This will remove them from all balances.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppSemanticColors.negativeFill,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    final expProvider = Provider.of<ExpenseProvider>(context, listen: false);
+    final deletedCount =
+        await expProvider.deleteExpenses(_selectedExpenseIds.toList());
+    if (!mounted) return;
+    _exitSelectionMode();
+    if (deletedCount > 0) {
+      await _fetchData(force: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(
+                  'Deleted $deletedCount expense${deletedCount == 1 ? '' : 's'}')),
+        );
+      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Could not delete selected expenses (permission denied or RLS blocked).'),
+        ),
+      );
+    }
+  }
+
   void _hideActivity(String id, {String? title}) {
     setState(() {
       _hiddenActivityIds.add(id);
@@ -165,8 +315,10 @@ class _HomeScreenState extends State<HomeScreen>
 
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
+    const snackDuration = Duration(seconds: 3);
+    final controller = messenger.showSnackBar(
       SnackBar(
+        duration: snackDuration,
         content: Text(
           title == null
               ? 'Removed from recent activity'
@@ -185,6 +337,11 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ),
     );
+    Future.delayed(snackDuration, () {
+      try {
+        controller.close();
+      } catch (_) {}
+    });
   }
 
   Widget _buildDraftBanner(BuildContext context) {
@@ -356,19 +513,56 @@ class _HomeScreenState extends State<HomeScreen>
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: () {
+          if (_selectionMode) {
+            setState(() {
+              if (_selectedExpenseIds.contains(expense.id)) {
+                _selectedExpenseIds.remove(expense.id);
+              } else {
+                _selectedExpenseIds.add(expense.id);
+              }
+            });
+            return;
+          }
           Navigator.push(
             context,
             MaterialPageRoute(
               builder: (_) => ExpenseDetailsScreen(expense: expense),
             ),
           ).then((_) {
-            if (mounted) _fetchData();
+            if (mounted) _fetchData(force: true);
           });
         },
+        onLongPress: () {
+          HapticFeedback.lightImpact();
+          if (_selectionMode) {
+            setState(() {
+              if (_selectedExpenseIds.contains(expense.id)) {
+                _selectedExpenseIds.remove(expense.id);
+              } else {
+                _selectedExpenseIds.add(expense.id);
+              }
+            });
+          } else {
+            _showActivityContextMenu(expense);
+          }
+        },
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
           child: Row(
             children: [
+              if (_selectionMode)
+                Checkbox(
+                  value: _selectedExpenseIds.contains(expense.id),
+                  onChanged: (val) {
+                    setState(() {
+                      if (val == true) {
+                        _selectedExpenseIds.add(expense.id);
+                      } else {
+                        _selectedExpenseIds.remove(expense.id);
+                      }
+                    });
+                  },
+                ),
               CircleAvatar(
                 radius: 20,
                 backgroundColor: Theme.of(context).colorScheme.primaryContainer,
@@ -400,14 +594,7 @@ class _HomeScreenState extends State<HomeScreen>
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
-              // Swipe or tap the ✕; both remove instantly with an Undo snack —
-              // no modal confirm dialog interrupting the flow.
-              IconButton(
-                icon: const Icon(Icons.close, size: 18),
-                visualDensity: VisualDensity.compact,
-                tooltip: 'Remove from Recent Activity',
-                onPressed: () => _hideActivity(id, title: title),
-              ),
+
             ],
           ),
         ),
@@ -428,7 +615,7 @@ class _HomeScreenState extends State<HomeScreen>
       if (_hiddenActivityIds.contains(expenseId)) continue;
 
       final dateKey = _formatDateKey(expense.date);
-      final isMyExpense = expense.createdBy == expenseProvider.currentUserId;
+      final isMyExpense = expenseProvider.didCurrentUserPay(expense);
 
       (groupedActivities[dateKey] ??= []).add({
         'id': expenseId,
@@ -436,7 +623,7 @@ class _HomeScreenState extends State<HomeScreen>
         'title': expense.description,
         'action': isMyExpense ? 'You paid' : 'Someone paid',
         'amount': expense.totalAmount,
-        'icon': _getCategoryIcon(expense.categoryName),
+        'icon': expense.splitType == 'settlement' ? Icons.handshake : _getCategoryIcon(expense.categoryName),
       });
     }
 
@@ -533,7 +720,10 @@ class _HomeScreenState extends State<HomeScreen>
 
   Widget _buildBalanceSection(BuildContext context) {
     final theme = Theme.of(context);
-    final netBalance = _youGet - _youOwe;
+    final expenseProvider = Provider.of<ExpenseProvider>(context);
+    final youGet = expenseProvider.youGet;
+    final youOwe = expenseProvider.youOwe;
+    final netBalance = youGet - youOwe;
     final currencyProvider = Provider.of<CurrencyProvider>(context);
     final positive = netBalance >= 0;
     final netColor = positive
@@ -612,7 +802,7 @@ class _HomeScreenState extends State<HomeScreen>
                       _buildBalanceIndicator(
                         context,
                         'You Get',
-                        _youGet,
+                        youGet,
                         AppSemanticColors.positive(context),
                         Icons.arrow_upward,
                       ),
@@ -620,7 +810,7 @@ class _HomeScreenState extends State<HomeScreen>
                       _buildBalanceIndicator(
                         context,
                         'You Owe',
-                        _youOwe,
+                        youOwe,
                         AppSemanticColors.negative(context),
                         Icons.arrow_downward,
                       ),
@@ -640,14 +830,7 @@ class _HomeScreenState extends State<HomeScreen>
     // First load only: show the spinner. Everything after that refreshes in
     // place (no blank-screen flash when navigating back).
     if (!_hasLoadedOnce) {
-      return const Scaffold(
-        body: SafeArea(
-          child: LoadingSpinner(
-            initialMessage: 'Loading dashboard...',
-            wakeUpMessage: 'Please wait as the backend wakes up...',
-          ),
-        ),
-      );
+      return const HomeDashboardSkeleton();
     }
 
     final activityRows = _buildActivityRows(context);
@@ -666,11 +849,209 @@ class _HomeScreenState extends State<HomeScreen>
               SliverToBoxAdapter(child: _buildBalanceSection(context)),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
-                  child: Text(
-                    'Recent Activity',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
+                  padding: const EdgeInsets.fromLTRB(20, 20, 12, 4),
+                  child: _selectionMode
+                      ? Row(
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.close),
+                              tooltip: 'Cancel selection',
+                              onPressed: _exitSelectionMode,
+                            ),
+                            Expanded(
+                              child: Text(
+                                '${_selectedExpenseIds.length} selected',
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.select_all),
+                              tooltip: 'Select all',
+                              onPressed: () {
+                                final visible = Provider.of<ExpenseProvider>(
+                                        context,
+                                        listen: false)
+                                    .expenses
+                                    .take(10)
+                                    .where((e) => !_hiddenActivityIds
+                                        .contains(e.id.toString()))
+                                    .map((e) => e.id)
+                                    .toSet();
+                                setState(() {
+                                  if (visible.isNotEmpty &&
+                                      visible
+                                          .every(_selectedExpenseIds.contains)) {
+                                    _selectedExpenseIds.removeAll(visible);
+                                  } else {
+                                    _selectedExpenseIds.addAll(visible);
+                                  }
+                                });
+                              },
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline),
+                              tooltip: 'Delete selected',
+                              onPressed: _selectedExpenseIds.isEmpty
+                                  ? null
+                                  : () => _confirmDeleteSelected(
+                                        Provider.of<ExpenseProvider>(context,
+                                                listen: false)
+                                            .expenses,
+                                      ),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Recent Activity',
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            const AllActivityScreen(),
+                                      ),
+                                    ).then((_) {
+                                      if (mounted) _fetchData();
+                                    });
+                                  },
+                                  child: const Text('See all'),
+                                ),
+                              ],
+                            ),
+
+                          ],
+                        ),
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: OfflineQueueService.instance.pendingCount,
+                  builder: (context, pending, _) {
+                    if (pending == 0) return const SizedBox.shrink();
+                    final theme = Theme.of(context);
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                              color: theme.colorScheme.outlineVariant),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.cloud_off_outlined,
+                                size: 18, color: theme.colorScheme.primary),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                '$pending offline change${pending == 1 ? '' : 's'} waiting to sync',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            ValueListenableBuilder<bool>(
+                              valueListenable:
+                                  OfflineQueueService.instance.isSyncing,
+                              builder: (context, syncing, _) {
+                                if (syncing) {
+                                  return const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  );
+                                }
+                                return TextButton(
+                                  onPressed: () async {
+                                    final synced = await OfflineQueueService
+                                        .instance
+                                        .flush();
+                                    if (synced > 0 && mounted) {
+                                      _fetchData(force: true);
+                                    }
+                                  },
+                                  child: const Text('Sync now'),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: OfflineQueueService.instance.pendingCount,
+                  builder: (context, pending, _) {
+                    if (pending == 0) return const SizedBox.shrink();
+                    final theme = Theme.of(context);
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                              color: theme.colorScheme.outlineVariant),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.cloud_off_outlined,
+                                size: 18, color: theme.colorScheme.primary),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                '$pending offline change${pending == 1 ? '' : 's'} waiting to sync',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            ValueListenableBuilder<bool>(
+                              valueListenable:
+                                  OfflineQueueService.instance.isSyncing,
+                              builder: (context, syncing, _) {
+                                if (syncing) {
+                                  return const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  );
+                                }
+                                return TextButton(
+                                  onPressed: () async {
+                                    final synced = await OfflineQueueService
+                                        .instance
+                                        .flush();
+                                    if (synced > 0 && mounted) {
+                                      _fetchData(force: true);
+                                    }
+                                  },
+                                  child: const Text('Sync now'),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
               if (_activeDraft != null)

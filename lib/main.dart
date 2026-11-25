@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'screens/home_screen.dart';
@@ -20,8 +22,11 @@ import 'screens/auth_screen.dart';
 import 'screens/complete_profile_screen.dart';
 import 'providers/friend_provider.dart';
 import 'database/notifications.dart';
+import 'services/offline_queue_service.dart';
+import 'services/offline_queue_service.dart';
 import 'services/realtime_service.dart';
 import 'widgets/notifications_sheet.dart';
+import 'services/env_config.dart';
 import 'services/logger_service.dart';
 
 /// Breakpoint (logical px) at which the shell switches from the phone bottom
@@ -31,18 +36,28 @@ const double kWideLayoutBreakpoint = 720;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  const supabaseUrl = String.fromEnvironment(
-    'SUPABASE_URL',
-    defaultValue: 'https://jdopfszmrrcdghgaowme.supabase.co',
-  );
-  const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+  await EnvConfig.load();
+  final supabaseUrl = EnvConfig.supabaseUrl;
+  final supabaseAnonKey = EnvConfig.supabaseAnonKey;
 
   if (supabaseAnonKey.isEmpty) {
-    throw StateError(
-      'SUPABASE_ANON_KEY is not defined. '
-      'Please ensure you have configured your .env file and run with '
-      '--dart-define-from-file=.env',
+    runApp(
+      const MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          body: Center(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                'Configuration error: SUPABASE_ANON_KEY is missing. Ensure .env is in the project root and listed under flutter.assets in pubspec.yaml.',
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
+    return;
   }
 
   await Supabase.initialize(
@@ -52,6 +67,8 @@ Future<void> main() async {
 
   // Table-change broadcasts keep provider caches honest across devices.
   RealtimeService.instance.start();
+  OfflineQueueService.instance.init();
+  OfflineQueueService.instance.init();
 
   runApp(
     MultiProvider(
@@ -285,6 +302,11 @@ class _BottomNavDestination extends StatelessWidget {
         label: label,
         child: InkWell(
           onTap: onTap,
+          splashFactory: NoSplash.splashFactory,
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Column(
@@ -326,11 +348,23 @@ class _BottomNavDestination extends StatelessWidget {
 class _MainScreenState extends State<MainScreen> {
   int _selectedIndex = 0;
   int _unreadNotifications = 0;
+  StreamSubscription<String>? _notifSub;
 
   @override
   void initState() {
     super.initState();
     _refreshUnreadCount();
+    _notifSub = RealtimeService.instance.changes.listen((table) {
+      if (table == 'notifications' && mounted) {
+        _refreshUnreadCount();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _notifSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _refreshUnreadCount() async {
@@ -378,6 +412,17 @@ class _MainScreenState extends State<MainScreen> {
     setState(() {
       _selectedIndex = index;
     });
+    if (index == 0) {
+      Provider.of<ExpenseProvider>(context, listen: false)
+        ..fetchExpenses()
+        ..fetchUserOverallBalances();
+    } else if (index == 1) {
+      Provider.of<FriendProvider>(context, listen: false)
+          .fetchFriendsAndRequests();
+      Provider.of<GroupProvider>(context, listen: false).fetchGroups();
+    } else if (index == 2) {
+      Provider.of<ExpenseProvider>(context, listen: false).fetchExpenses();
+    }
   }
 
   @override

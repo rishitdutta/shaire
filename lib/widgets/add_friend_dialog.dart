@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/friend_provider.dart';
+import '../providers/user_provider.dart';
 
 class AddFriendDialog extends StatefulWidget {
   final bool defaultNameOnly;
@@ -133,14 +135,42 @@ class _AddFriendDialogState extends State<AddFriendDialog> {
             },
             onSubmitted: (_) => _handleSubmit(),
             decoration: InputDecoration(
-              labelText: _isNameOnly ? "Friend's Name" : "Username or Email",
-              hintText:
-                  _isNameOnly ? "e.g. Alex" : "e.g. alex or alex@gmail.com",
+              labelText: _isNameOnly
+                  ? "Friend's Name"
+                  : "Username, Email, or Invite Link",
+              hintText: _isNameOnly
+                  ? "e.g. Alex"
+                  : "e.g. alex, alex@gmail.com, or shaire link",
               helperText:
                   _isNameOnly ? "Quickly add now, link to account later" : null,
               errorText: _errorMessage,
             ),
           ),
+          if (!_isNameOnly) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.link, size: 18),
+              label: const Text('Copy My Invite Link'),
+              onPressed: () async {
+                final userData =
+                    Provider.of<UserProvider>(context, listen: false).userData;
+                final username = userData?['username']?.toString().trim();
+                if (username == null || username.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text('Set a username in Profile first.')),
+                  );
+                  return;
+                }
+                final link = 'io.supabase.shaire://add-friend/$username';
+                await Clipboard.setData(ClipboardData(text: link));
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Friend invite link copied!')),
+                );
+              },
+            ),
+          ],
         ],
       ),
       actions: [

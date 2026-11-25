@@ -1,13 +1,27 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/expense.dart';
+import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart';
+import '../providers/expense_provider.dart';
+import '../providers/friend_provider.dart';
+import '../providers/expense_provider.dart';
+import '../providers/friend_provider.dart';
+import '../providers/expense_provider.dart';
+import '../providers/friend_provider.dart';
+import '../providers/expense_provider.dart';
+import '../providers/friend_provider.dart';
+import '../providers/expense_provider.dart';
+import '../providers/friend_provider.dart';
 import '../providers/user_provider.dart';
+import '../services/activity_log_service.dart';
+import '../services/activity_log_service.dart';
 import '../services/custom_friend_balance_service.dart';
+import 'add_expense_screen.dart';
+import 'add_expense_screen.dart';
 import '../services/logger_service.dart';
 import '../services/pdf_service.dart';
 import '../theme/theme.dart';
@@ -43,7 +57,9 @@ class ExpenseDetailsScreen extends StatefulWidget {
 class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
   bool _loading = true;
   bool _isDownloadingPdf = false;
+  bool _isDeleting = false;
   List<_ParticipantItem> _participants = [];
+  List<Map<String, dynamic>> _editLogs = [];
   String _payerName = 'You';
 
   @override
@@ -66,14 +82,32 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
       // 1. Fetch registered participants from expense_participants
       if (supabase != null) {
         try {
-          final partsRes = await supabase
-              .from('expense_participants')
-              .select('user_id, share_amount, paid_amount, settled')
-              .eq('expense_id', widget.expense.id);
+          List<dynamic> parts;
+          try {
+            parts = await supabase
+                .from('expense_participants')
+                .select(
+                    'user_id, custom_friend_id, share_amount, paid_amount, settled')
+                .eq('expense_id', widget.expense.id);
+          } catch (_) {
+            parts = await supabase
+                .from('expense_participants')
+                .select('user_id, share_amount, paid_amount, settled')
+                .eq('expense_id', widget.expense.id);
+          }
 
-          final parts = partsRes as List<dynamic>;
-          final userIds =
-              parts.map((p) => p['user_id'] as String).toSet().toList();
+          final userIds = parts
+              .map((p) => p['user_id']?.toString())
+              .whereType<String>()
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
+          final cfIds = parts
+              .map((p) => p['custom_friend_id']?.toString())
+              .whereType<String>()
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
 
           final Map<String, String> names = {};
           if (userIds.isNotEmpty) {
@@ -94,16 +128,39 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
             }
           }
 
+          final Map<String, String> cfNames = {};
+          if (cfIds.isNotEmpty) {
+            try {
+              final cfs = await supabase
+                  .from('custom_friends')
+                  .select('id, name')
+                  .inFilter('id', cfIds);
+              for (final cf in cfs) {
+                cfNames[cf['id'].toString()] =
+                    (cf['name'] ?? 'Friend').toString();
+              }
+            } catch (_) {}
+          }
+
           for (var p in parts) {
-            final uid = p['user_id'] as String;
-            final isYou = uid == currentUserId;
-            final name = isYou ? 'You' : (names[uid] ?? 'Friend');
+            final uid = p['user_id']?.toString();
+            final cfId = p['custom_friend_id']?.toString();
+            final effectiveId = (uid != null && uid.isNotEmpty) ? uid : cfId;
+            if (effectiveId == null || effectiveId.isEmpty) continue;
+            final isYou = uid != null && uid == currentUserId;
+            final isCustom = uid == null && cfId != null;
+            final name = isYou
+                ? 'You'
+                : (isCustom
+                    ? (cfNames[cfId] ?? 'Friend')
+                    : (names[effectiveId] ?? 'Friend'));
             list.add(_ParticipantItem(
-              id: uid,
+              id: effectiveId,
               name: name,
-              shareAmount: (p['share_amount'] as num?)?.toDouble() ?? 0.0,
-              paidAmount: (p['paid_amount'] as num?)?.toDouble() ?? 0.0,
+              shareAmount: _toDouble(p['share_amount']),
+              paidAmount: _toDouble(p['paid_amount']),
               isYou: isYou,
+              isCustom: isCustom,
             ));
           }
         } catch (e) {
@@ -132,13 +189,12 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                 orElse: () => {},
               );
               if (match.isNotEmpty) {
-                final share =
-                    (match['friend_share'] as num?)?.toDouble() ?? 0.0;
+                final share = _toDouble(match['friend_share']);
                 final paidByYou = match['paid_by_you'] == true;
 
                 double paidAmount = 0.0;
                 if (match['paid_amount'] != null) {
-                  paidAmount = (match['paid_amount'] as num).toDouble();
+                  paidAmount = _toDouble(match['paid_amount']);
                 } else if (match['payer_id'] != null) {
                   paidAmount = (match['payer_id'].toString() == cfId)
                       ? widget.expense.totalAmount
@@ -202,8 +258,10 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
         computedPayerName = '${payers.length} people';
       }
 
+      final logs = await ActivityLogService.fetchLogsForExpense(widget.expense.id);
       if (mounted) {
         setState(() {
+          _editLogs = logs;
           _participants = list;
           _payerName = computedPayerName;
           _loading = false;
@@ -240,6 +298,64 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
       return user.email!.split('@').first;
     }
     return 'User';
+  }
+
+  static double _toDouble(dynamic value) {
+    if (value == null) return 0.0;
+    if (value is num) return value.toDouble();
+    return double.tryParse(value.toString()) ?? 0.0;
+  }
+
+  Future<void> _deleteExpense() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Expense'),
+        content: Text(
+            'Delete "${widget.expense.description}"? This will remove it from all balances.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppSemanticColors.negativeFill,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _isDeleting = true);
+    final expProvider = Provider.of<ExpenseProvider>(context, listen: false);
+    final ok = await expProvider.deleteExpense(widget.expense.id);
+    if (!mounted) return;
+    if (ok) {
+      await Future.wait([
+        expProvider.fetchExpenses(force: true),
+        expProvider.fetchUserOverallBalances(force: true),
+        Provider.of<FriendProvider>(context, listen: false)
+            .fetchFriendsAndRequests(force: true),
+      ]);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Expense deleted')),
+        );
+        Navigator.pop(context, true);
+      }
+    } else {
+      setState(() => _isDeleting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Could not delete expense (permission denied or RLS blocked).'),
+        ),
+      );
+    }
   }
 
   Future<void> _downloadPdf() async {
@@ -385,6 +501,79 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
             tooltip: 'Download / Print PDF',
             onPressed: _isDownloadingPdf ? null : _downloadPdf,
           ),
+          if (widget.expense.splitType != 'settlement')
+            IconButton(
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: 'Edit Expense',
+              onPressed: () async {
+                final initialParts = _participants
+                    .where((p) => !p.isYou)
+                    .map((p) => {
+                          'id': p.id,
+                          'name': p.name,
+                          'is_custom': p.isCustom,
+                          'isGroup': false,
+                          'share_amount': p.shareAmount,
+                          'paid_amount': p.paidAmount,
+                        })
+                    .toList();
+                final changed = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AddExpenseScreen(
+                      editingExpense: widget.expense,
+                      initialParticipants: initialParts,
+                      groupId: widget.expense.groupId,
+                    ),
+                  ),
+                );
+                if (changed == true && mounted) {
+                  Navigator.pop(context, true);
+                }
+              },
+            ),
+          if (widget.expense.splitType != 'settlement')
+            IconButton(
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: 'Edit Expense',
+              onPressed: () async {
+                final initialParts = _participants
+                    .where((p) => !p.isYou)
+                    .map((p) => {
+                          'id': p.id,
+                          'name': p.name,
+                          'is_custom': p.isCustom,
+                          'isGroup': false,
+                          'share_amount': p.shareAmount,
+                          'paid_amount': p.paidAmount,
+                        })
+                    .toList();
+                final changed = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AddExpenseScreen(
+                      editingExpense: widget.expense,
+                      initialParticipants: initialParts,
+                      groupId: widget.expense.groupId,
+                    ),
+                  ),
+                );
+                if (changed == true && mounted) {
+                  Navigator.pop(context, true);
+                }
+              },
+            ),
+          IconButton(
+            icon: _isDeleting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.delete_outline),
+            tooltip: 'Delete Expense',
+            onPressed: _isDeleting ? null : _deleteExpense,
+          ),
         ],
       ),
       body: SingleChildScrollView(
@@ -407,9 +596,11 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                       radius: 30,
                       backgroundColor: colorScheme.primaryContainer,
                       child: Icon(
-                        _getCategoryIcon(widget.expense.categoryName),
+                        widget.expense.splitType == 'settlement'
+                            ? Icons.handshake
+                            : _getCategoryIcon(widget.expense.categoryName),
                         size: 32,
-                        color: colorScheme.primary,
+                        color: colorScheme.onPrimaryContainer,
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -460,7 +651,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                         Chip(
                           avatar: const Icon(Icons.pie_chart_outline, size: 16),
                           label: Text(
-                              '${widget.expense.splitType.toUpperCase()} SPLIT'),
+                              widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : '${widget.expense.splitType.toUpperCase()} SPLIT'),
                           visualDensity: VisualDensity.compact,
                         ),
                         Chip(
@@ -740,6 +931,41 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
               ),
               onPressed: _isDownloadingPdf ? null : _downloadPdf,
             ),
+            if (_editLogs.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              Text(
+                'Edit History',
+                style: theme.textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: theme.dividerColor),
+                ),
+                child: Column(
+                  children: [
+                    for (final log in _editLogs)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.history, size: 18),
+                        title: Text(log['summary']?.toString() ?? 'Updated'),
+                        subtitle: Text(
+                          DateFormat('MMM d, yyyy · h:mm a').format(
+                            (DateTime.tryParse(
+                                        log['created_at']?.toString() ?? '') ??
+                                    DateTime.now())
+                                .toLocal(),
+                          ),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 24),
           ],
         ),

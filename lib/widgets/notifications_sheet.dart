@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart' hide Notification;
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../database/expense.dart';
 import '../database/notifications.dart';
+import '../screens/expense_details_screen.dart';
 
-/// In-app notification list, fed by the `notifications` table that
-/// QuickExpense (and DB triggers) already write to. Previously the home bell
-/// only showed a "coming soon" snackbar — the data was there but unread.
 class NotificationsSheet extends StatefulWidget {
   const NotificationsSheet({super.key});
 
@@ -53,22 +52,59 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
     try {
       await _service.markAllReadForUser(user.id);
       await _refresh();
-    } catch (_) {
-      // Non-fatal: the list stays as-is if the update is rejected by RLS.
+    } catch (_) {}
+  }
+
+  Future<void> _clearAll() async {
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) return;
+    try {
+      await _service.clearAllForUser(user.id);
+      await _refresh();
+    } catch (_) {}
+  }
+
+  Future<void> _onNotificationTap(Notification n) async {
+    if (!n.isRead) {
+      await _service.markRead(n.id);
+      _refresh();
+    }
+    if (n.relatedEntityType == 'expense' && n.relatedEntityId != null) {
+      try {
+        final row = await Supabase.instance.client
+            .from('expenses')
+            .select('*')
+            .eq('id', n.relatedEntityId!)
+            .maybeSingle();
+        if (row != null && mounted) {
+          final expense = Expense.fromJson(row);
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => ExpenseDetailsScreen(expense: expense),
+            ),
+          );
+        }
+      } catch (_) {}
     }
   }
 
   IconData _iconFor(String type) {
     switch (type) {
       case 'expense_added':
+      case 'expense_edited':
         return Icons.receipt_long;
       case 'payment_recorded':
       case 'payment':
-        return Icons.payments_outlined;
+        return Icons.handshake_outlined;
+      case 'settle_reminder':
+        return Icons.notifications_active_outlined;
       case 'friend_request':
+      case 'friend_accepted':
         return Icons.person_add_alt_1;
       case 'group':
       case 'group_activity':
+      case 'group_added':
         return Icons.groups_2;
       default:
         return Icons.notifications_outlined;
@@ -119,6 +155,11 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                     tooltip: 'Mark all read',
                     icon: const Icon(Icons.done_all),
                     onPressed: _markAllRead,
+                  ),
+                  IconButton(
+                    tooltip: 'Clear all',
+                    icon: const Icon(Icons.delete_sweep_outlined),
+                    onPressed: _clearAll,
                   ),
                   IconButton(
                     tooltip: 'Close',
@@ -180,7 +221,7 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                               style: theme.textTheme.titleMedium),
                           const SizedBox(height: 4),
                           Text(
-                            'Activity from friends will show up here.',
+                            'Expenses, settlements, and reminders will show up here.',
                             style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant),
                           ),
@@ -195,41 +236,57 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                       physics: const AlwaysScrollableScrollPhysics(),
                       itemCount: items.length,
                       separatorBuilder: (_, __) =>
-                          Divider(height: 1, indent: 68),
+                          const Divider(height: 1, indent: 68),
                       itemBuilder: (context, index) {
                         final n = items[index];
-                        return ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 2),
-                          leading: CircleAvatar(
-                            backgroundColor: theme.colorScheme.primaryContainer,
-                            child: Icon(
-                              _iconFor(n.type),
-                              size: 20,
-                              color: theme.colorScheme.onPrimaryContainer,
-                            ),
+                        return Dismissible(
+                          key: ValueKey('notif_${n.id}'),
+                          direction: DismissDirection.endToStart,
+                          background: Container(
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            color: theme.colorScheme.errorContainer,
+                            child: Icon(Icons.delete_outline,
+                                color: theme.colorScheme.onErrorContainer),
                           ),
-                          title: Text(
-                            n.content,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: n.isRead
-                                  ? FontWeight.normal
-                                  : FontWeight.w600,
+                          onDismissed: (_) async {
+                            await _service.deleteNotification(n.id);
+                          },
+                          child: ListTile(
+                            onTap: () => _onNotificationTap(n),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 2),
+                            leading: CircleAvatar(
+                              backgroundColor:
+                                  theme.colorScheme.primaryContainer,
+                              child: Icon(
+                                _iconFor(n.type),
+                                size: 20,
+                                color: theme.colorScheme.onPrimaryContainer,
+                              ),
                             ),
-                          ),
-                          subtitle: Text(_relativeTime(n.createdAt),
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant)),
-                          trailing: n.isRead
-                              ? null
-                              : Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.primary,
-                                    shape: BoxShape.circle,
+                            title: Text(
+                              n.content,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: n.isRead
+                                    ? FontWeight.normal
+                                    : FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: Text(_relativeTime(n.createdAt),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant)),
+                            trailing: n.isRead
+                                ? null
+                                : Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: BoxDecoration(
+                                      color: theme.colorScheme.primary,
+                                      shape: BoxShape.circle,
+                                    ),
                                   ),
-                                ),
+                          ),
                         );
                       },
                     ),

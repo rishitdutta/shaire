@@ -233,7 +233,7 @@ class ReceiptScannerSection extends StatelessWidget {
           },
         ),
 
-        Divider(height: 32, color: Theme.of(context).dividerColor),
+        const SizedBox(height: 20),
       ],
     );
   }

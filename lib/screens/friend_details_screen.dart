@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/currency_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
-import '../database/balance.dart';
 import '../database/expense.dart';
+import '../database/notifications.dart' as app_notif;
+import '../database/notifications.dart' as app_notif;
 import '../database/payment.dart';
 import '../services/custom_friend_balance_service.dart';
 import '../theme/theme.dart';
@@ -27,6 +29,8 @@ class FriendDetailsScreen extends StatefulWidget {
 class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     with SingleTickerProviderStateMixin {
   bool _loading = true, _error = false;
+  bool _selectionMode = false;
+  final Set<int> _selectedExpenseIds = {};
   String? _errorMsg;
 
   Map<String, dynamic>? _friendProfile;
@@ -205,6 +209,9 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
       context,
       friend: friendData,
       onExpenseAdded: () {
+        Provider.of<ExpenseProvider>(context, listen: false)
+          ..fetchExpenses(force: true)
+          ..fetchUserOverallBalances(force: true);
         _loadFriendDetails();
       },
       onFriendDeleted: () {
@@ -239,6 +246,231 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         builder: (_) => ExpenseDetailsScreen(expense: fullExpense!),
       ),
     );
+  }
+
+  Future<void> _confirmDeleteExpense(Map<String, dynamic> exp) async {
+    final rawId = exp['expense_id'] ?? exp['id'];
+    final int? expId =
+        rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+    if (expId == null || expId <= 0) return;
+
+    final desc = (exp['description'] ?? 'this expense').toString();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Expense'),
+        content: Text(
+            'Delete "$desc"? This will remove it from all balances.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppSemanticColors.negativeFill,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _loading = true);
+    final expProvider = Provider.of<ExpenseProvider>(context, listen: false);
+    final ok = await expProvider.deleteExpense(expId);
+    if (ok && mounted) {
+      await expProvider.fetchUserOverallBalances(force: true);
+      if (mounted) {
+        await Provider.of<FriendProvider>(context, listen: false)
+            .fetchFriendsAndRequests(force: true);
+      }
+      await _loadFriendDetails();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Expense deleted')),
+        );
+      }
+    } else if (mounted) {
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not delete expense')),
+      );
+    }
+  }
+
+  int? _extractExpenseId(Map<String, dynamic> exp) {
+    final rawId = exp['expense_id'] ?? exp['id'];
+    return rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+  }
+
+  void _enterSelectionMode(int initialId) {
+    setState(() {
+      _selectionMode = true;
+      _selectedExpenseIds.add(initialId);
+    });
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _selectionMode = false;
+      _selectedExpenseIds.clear();
+    });
+  }
+
+  void _toggleSelectAll() {
+    final allIds = _expenses
+        .where((e) => e['is_settlement'] != true)
+        .map(_extractExpenseId)
+        .whereType<int>()
+        .where((id) => id > 0)
+        .toSet();
+    setState(() {
+      if (allIds.isNotEmpty && allIds.every(_selectedExpenseIds.contains)) {
+        _selectedExpenseIds.removeAll(allIds);
+      } else {
+        _selectedExpenseIds.addAll(allIds);
+      }
+    });
+  }
+
+  Future<void> _confirmDeleteSelected() async {
+    if (_selectedExpenseIds.isEmpty) return;
+    final count = _selectedExpenseIds.length;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete $count Expense${count == 1 ? '' : 's'}'),
+        content: Text(
+            'Delete $count selected expense${count == 1 ? '' : 's'}? This will remove them from all balances.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppSemanticColors.negativeFill,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _loading = true);
+    final expProvider = Provider.of<ExpenseProvider>(context, listen: false);
+    final deletedCount =
+        await expProvider.deleteExpenses(_selectedExpenseIds.toList());
+    if (!mounted) return;
+    _exitSelectionMode();
+    if (deletedCount > 0) {
+      await expProvider.fetchUserOverallBalances(force: true);
+      if (mounted) {
+        await Provider.of<FriendProvider>(context, listen: false)
+            .fetchFriendsAndRequests(force: true);
+      }
+      await _loadFriendDetails();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(
+                  'Deleted $deletedCount expense${deletedCount == 1 ? '' : 's'}')),
+        );
+      }
+    } else {
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Could not delete selected expenses (permission denied or RLS blocked).'),
+        ),
+      );
+    }
+  }
+
+  void _showExpenseContextMenu(Map<String, dynamic> exp) {
+    final expId = _extractExpenseId(exp);
+    if (expId == null || expId <= 0) return;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                (exp['description'] ?? 'Expense').toString(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.check_box_outlined),
+              title: const Text('Select'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _enterSelectionMode(expId);
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.delete_outline,
+                  color: AppSemanticColors.negative(context)),
+              title: Text(
+                'Delete',
+                style: TextStyle(color: AppSemanticColors.negative(context)),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _confirmDeleteExpense(exp);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendReminder() async {
+    final currencyProvider =
+        Provider.of<CurrencyProvider>(context, listen: false);
+    final recipientId =
+        (_friendProfile?['linked_user_id'] ?? widget.friendId).toString();
+    final formatted = currencyProvider.format(_youAreOwed);
+    final res = await app_notif.NotificationService().sendSettlementReminder(
+      toUserId: recipientId,
+      amountOwed: _youAreOwed,
+      formattedAmount: formatted,
+    );
+    if (!mounted) return;
+    if (res.sent) {
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Reminder sent for $formatted')),
+      );
+    } else if (res.cooldownRemaining != null) {
+      final hrs = res.cooldownRemaining!.inHours;
+      final mins = res.cooldownRemaining!.inMinutes.remainder(60);
+      final waitText = hrs > 0 ? '${hrs}h ${mins}m' : '${mins}m';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'Already reminded today — you can send another in $waitText'),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content:
+                Text(res.errorMessage ?? 'Could not send reminder right now')),
+      );
+    }
   }
 
   Future<void> _settleUp() async {
@@ -276,36 +508,81 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         final toId =
             record.youPaid ? widget.friendId.toString() : _currentUserId!;
 
-        // 1. Record the payment (throws on failure — no more fake "recorded"
-        //    toasts when the insert actually failed).
-        await PaymentService().createPaymentRecord(
-          fromUserId: fromId,
-          toUserId: toId,
-          amount: record.amount,
-          currency: currencyProvider.currencyCode,
-          paymentMethod: 'manual',
-          notes: (record.note != null && record.note!.trim().isNotEmpty)
-              ? record.note!.trim()
-              : 'Settlement payment',
+        // 1. Record settlement as an expense + participants so it appears
+        //    in all expense lists, supports delete/multi-select, and stays in
+        //    sync across Home, Friend, and Group screens.
+        final now = DateTime.now().toIso8601String();
+        final client = Supabase.instance.client;
+        final noteSuffix =
+            (record.note != null && record.note!.trim().isNotEmpty)
+                ? ' (${record.note!.trim()})'
+                : '';
+        final desc = record.youPaid
+            ? 'Settlement — You paid $friendName$noteSuffix'
+            : 'Settlement — $friendName paid you$noteSuffix';
+        final expRow = await client
+            .from('expenses')
+            .insert({
+              'description': desc,
+              'total_amount': record.amount,
+              'currency': currencyProvider.currencyCode,
+              'date': now,
+              'created_by': _currentUserId!,
+              'split_type': 'settlement',
+              'category_id': 7,
+              'created_at': now,
+              'updated_at': now,
+            })
+            .select('id')
+            .single();
+        final expId = expRow['id'] as int;
+        await client.from('expense_participants').insert([
+          {
+            'expense_id': expId,
+            'user_id': fromId,
+            'share_amount': 0.0,
+            'paid_amount': record.amount,
+            'settled': true,
+          },
+          {
+            'expense_id': expId,
+            'user_id': toId,
+            'share_amount': record.amount,
+            'paid_amount': 0.0,
+            'settled': true,
+          },
+        ]);
+        final actorName =
+            app_notif.NotificationService.currentUserDisplayName(client);
+        final recipientId = widget.friendId.toString();
+        await app_notif.NotificationService().notifyUsersBatch(
+          recipientUserIds: [recipientId],
+          type: 'payment_recorded',
+          relatedEntityId: expId,
+          relatedEntityType: 'expense',
+          contentBuilder: (_) =>
+              '$actorName recorded a settlement of ${currencyProvider.format(record.amount)}',
         );
 
-        // 2. Keep the aggregate balances table in sync (reduces the debt).
-        await BalanceService().adjustBalance(
-          fromUserId: toId, // creditor
-          toUserId: fromId, // debtor
-          deltaAmount: -record.amount,
-          currency: currencyProvider.currencyCode,
-        );
+
       }
 
-      // Keep the friends list rows in sync for both paths (linked + custom).
+      // Keep the friends list rows and home screen balance in sync.
       if (mounted) {
         try {
           await Provider.of<FriendProvider>(context, listen: false)
-              .fetchFriendsAndRequests();
+              .fetchFriendsAndRequests(force: true);
         } catch (_) {}
+        if (mounted) {
+          try {
+            await Provider.of<ExpenseProvider>(context, listen: false)
+                .fetchUserOverallBalances(force: true);
+          } catch (_) {}
+        }
       }
 
+      HapticFeedback.mediumImpact();
+      HapticFeedback.mediumImpact();
       if (!mounted) return;
       final amountText = currencyProvider.format(record.amount);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -360,8 +637,43 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     final friendName =
         _friendProfile?['full_name'] ?? _friendProfile?['username'] ?? 'Friend';
 
-    return Scaffold(
-      appBar: AppBar(
+    return PopScope(
+      canPop: !_selectionMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectionMode) {
+          _exitSelectionMode();
+        }
+      },
+      child: Scaffold(
+      appBar: _selectionMode
+          ? AppBar(
+              backgroundColor: primaryColor,
+              foregroundColor: onPrimaryColor,
+              iconTheme: IconThemeData(color: onPrimaryColor),
+              titleTextStyle:
+                  theme.textTheme.titleLarge?.copyWith(color: onPrimaryColor),
+              leading: IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Cancel selection',
+                onPressed: _exitSelectionMode,
+              ),
+              title: Text('${_selectedExpenseIds.length} selected'),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.select_all),
+                  tooltip: 'Select all',
+                  onPressed: _toggleSelectAll,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: 'Delete selected',
+                  onPressed: _selectedExpenseIds.isEmpty
+                      ? null
+                      : _confirmDeleteSelected,
+                ),
+              ],
+            )
+          : AppBar(
         backgroundColor: primaryColor,
         foregroundColor: onPrimaryColor,
         iconTheme: IconThemeData(color: onPrimaryColor),
@@ -452,6 +764,13 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                           icon: const Icon(Icons.handshake, size: 18),
                           label: const Text('Settle Up'),
                         ),
+                      if (_youAreOwed > 0 && (!_isCustomFriend || _isLinked))
+                        OutlinedButton.icon(
+                          onPressed: _sendReminder,
+                          icon: const Icon(Icons.notifications_active_outlined,
+                              size: 18),
+                          label: const Text('Remind'),
+                        ),
                     ],
                   ),
                 ],
@@ -479,12 +798,62 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                               child: ListTile(
                                 onTap: exp['is_settlement'] == true
                                     ? null
-                                    : () => _openExpenseDetails(exp),
-                                leading: CircleAvatar(
+                                    : () {
+                                        final expId = _extractExpenseId(exp);
+                                        if (_selectionMode && expId != null) {
+                                          setState(() {
+                                            if (_selectedExpenseIds
+                                                .contains(expId)) {
+                                              _selectedExpenseIds.remove(expId);
+                                            } else {
+                                              _selectedExpenseIds.add(expId);
+                                            }
+                                          });
+                                          return;
+                                        }
+                                        _openExpenseDetails(exp);
+                                      },
+                                onLongPress: exp['is_settlement'] == true
+                                    ? null
+                                    : () {
+                                        HapticFeedback.lightImpact();
+                                        final expId = _extractExpenseId(exp);
+                                        if (_selectionMode && expId != null) {
+                                          setState(() {
+                                            if (_selectedExpenseIds
+                                                .contains(expId)) {
+                                              _selectedExpenseIds.remove(expId);
+                                            } else {
+                                              _selectedExpenseIds.add(expId);
+                                            }
+                                          });
+                                        } else {
+                                          _showExpenseContextMenu(exp);
+                                        }
+                                      },
+                                leading: (_selectionMode &&
+                                        exp['is_settlement'] != true)
+                                    ? Checkbox(
+                                        value: _selectedExpenseIds
+                                            .contains(_extractExpenseId(exp)),
+                                        onChanged: (val) {
+                                          final expId = _extractExpenseId(exp);
+                                          if (expId == null) return;
+                                          setState(() {
+                                            if (val == true) {
+                                              _selectedExpenseIds.add(expId);
+                                            } else {
+                                              _selectedExpenseIds.remove(expId);
+                                            }
+                                          });
+                                        },
+                                      )
+                                    : CircleAvatar(
                                   backgroundColor:
                                       primaryColor.withValues(alpha: 0.1),
                                   child: Icon(
-                                    exp['is_settlement'] == true
+                                    (exp['is_settlement'] == true ||
+                                            exp['is_settlement_expense'] == true)
                                         ? Icons.handshake
                                         : Icons.receipt,
                                     color: primaryColor,
@@ -615,7 +984,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                               final p = _payments[idx];
                               final isPayer =
                                   p['from_user_id'] == _currentUserId;
-                              final pAmt = (p['amount'] as num).toDouble();
+                              final pAmt = p['amount'] is num ? (p['amount'] as num).toDouble() : (double.tryParse(p['amount'].toString()) ?? 0.0);
                               final pDate = p['payment_date'] != null
                                   ? DateTime.parse(p['payment_date'] as String)
                                   : null;
@@ -634,8 +1003,8 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                                   ),
                                 ),
                                 title: Text(isPayer
-                                    ? 'You paid friend'
-                                    : 'Friend paid you'),
+                                    ? 'You paid $friendName'
+                                    : '$friendName paid you'),
                                 subtitle: pDate != null
                                     ? Text(DateFormat.yMMMd().format(pDate))
                                     : null,
@@ -658,6 +1027,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
           ),
         ],
       ),
+    ),
     );
   }
 }
@@ -752,20 +1122,35 @@ class _SettleUpDialogState extends State<SettleUpDialog> {
                 ),
               ),
               const SizedBox(height: 16),
-              SegmentedButton<bool>(
-                segments: [
-                  ButtonSegment<bool>(
-                    value: true,
-                    label: Text('You pay $_friendFirstName'),
-                  ),
-                  ButtonSegment<bool>(
-                    value: false,
-                    label: Text('$_friendFirstName pays you'),
-                  ),
-                ],
-                selected: {_youPay},
-                onSelectionChanged: (set) =>
-                    setState(() => _youPay = set.first),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.swap_horiz,
+                      size: 18,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _youPay
+                            ? 'You pay $_friendFirstName'
+                            : '$_friendFirstName pays you',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 16),
               TextFormField(

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../database/notifications.dart' as app_notif;
 import '../database/payment.dart';
 import '../services/data_cache.dart';
 import '../services/logger_service.dart';
@@ -28,6 +29,16 @@ class FriendProvider with ChangeNotifier {
 
   String? get currentUserId => _supabase.auth.currentUser?.id;
 
+  static double _toDouble(dynamic value) {
+    if (value == null) return 0.0;
+    if (value is num) return value.toDouble();
+    return double.tryParse(value.toString()) ?? 0.0;
+  }
+
+
+
+
+
   Future<Map<String, double>> getFriendBalance(String friendId) async {
     if (currentUserId == null) return {'youOwe': 0.0, 'youAreOwed': 0.0};
 
@@ -47,12 +58,13 @@ class FriendProvider with ChangeNotifier {
       double expensesYouAreOwed = 0.0;
 
       for (final e in expensesRes) {
-        final amount = (e['total_amount'] as num).toDouble();
-        final yourShare = (e['your_share'] as num? ?? 0).toDouble();
-        final friendShare = (e['friend_share'] as num?)?.toDouble() ??
-            (amount > yourShare ? amount - yourShare : 0.0);
-        final youPaid = (e['you_paid'] as num? ?? 0).toDouble();
-        final friendPaid = (e['friend_paid'] as num? ?? 0).toDouble();
+        final amount = _toDouble(e['total_amount']);
+        final yourShare = _toDouble(e['your_share']);
+        final friendShare = e['friend_share'] != null
+            ? _toDouble(e['friend_share'])
+            : (amount > yourShare ? amount - yourShare : 0.0);
+        final youPaid = _toDouble(e['you_paid']);
+        final friendPaid = _toDouble(e['friend_paid']);
 
         if (youPaid > 0 && friendShare > 0) {
           final coverage =
@@ -69,7 +81,7 @@ class FriendProvider with ChangeNotifier {
       double paidToFriend = 0.0;
       double receivedFromFriend = 0.0;
       for (final p in paymentsRes) {
-        final amt = (p['amount'] as num).toDouble();
+        final amt = p['amount'] is num ? (p['amount'] as num).toDouble() : (double.tryParse(p['amount'].toString()) ?? 0.0);
         if (p['from_user_id'] == currentUserId) {
           paidToFriend += amt;
         } else {
@@ -135,7 +147,8 @@ class FriendProvider with ChangeNotifier {
         standardFriends = List<Map<String, dynamic>>.from(friendsRes);
       }
 
-      // --- Fetch Custom (Name-Only) Friends ---
+      // --- Fetch Custom (Name-Only) Friends & auto-finalize accepted links ---
+      final Set<String> acceptedFriendIdSet = friendIds.toSet();
       List<Map<String, dynamic>> customFriends = [];
       try {
         final customRes = await _supabase
@@ -143,34 +156,74 @@ class FriendProvider with ChangeNotifier {
             .select('id, name, linked_user_id')
             .eq('user_id', currentUserId!);
 
-        customFriends = (customRes as List)
-            .map<Map<String, dynamic>>((c) => {
-                  'id': c['id'].toString(),
-                  'username': null,
-                  'full_name': c['name'],
-                  'avatar_url': null,
-                  'is_custom': true,
-                  'linked_user_id': c['linked_user_id']?.toString(),
-                })
-            .toList();
+        for (final c in (customRes as List)) {
+          final cfId = c['id'].toString();
+          final linkedId = c['linked_user_id']?.toString();
+
+          if (linkedId != null &&
+              linkedId.isNotEmpty &&
+              acceptedFriendIdSet.contains(linkedId)) {
+            // Friend accepted! Migrate all local expenses/settlements/groups
+            // into the real user and remove the duplicate name-only entry.
+            await _finalizeCustomFriendMerge(cfId, linkedId);
+            continue;
+          }
+
+          final bool isPendingLink = linkedId != null && linkedId.isNotEmpty;
+          customFriends.add({
+            'id': cfId,
+            'username': null,
+            'full_name': c['name'],
+            'avatar_url': null,
+            'is_custom': true,
+            // Keep linked_user_id null until accepted so local expenses &
+            // balances stay intact while waiting for the invite to be accepted.
+            'linked_user_id': null,
+            'pending_link_user_id': isPendingLink ? linkedId : null,
+            'link_pending': isPendingLink,
+          });
+        }
       } catch (e) {
         LoggerService.warning('Custom friends table query: $e');
       }
 
       _friends = [...standardFriends, ...customFriends];
 
-      // --- Batch Pre-fetch Balances (Eliminates N+1 Queries) ---
+      // --- Batch Pre-fetch Balances (1 RPC instead of N+1 queries) ---
       if (friendIds.isNotEmpty) {
-        await Future.wait(friendIds.map((id) => getFriendBalance(id)));
+        bool batchLoaded = false;
+        try {
+          final rpcRows = await _supabase.rpc('get_all_friend_balances');
+          if (rpcRows is List) {
+            for (final id in friendIds) {
+              _friendBalances[id] = {'youOwe': 0.0, 'youAreOwed': 0.0};
+            }
+            for (final row in rpcRows) {
+              final map = Map<String, dynamic>.from(row as Map);
+              final fid = map['friend_id']?.toString();
+              if (fid == null) continue;
+              final net = _toDouble(map['net_balance']);
+              _friendBalances[fid] = {
+                'youOwe': net < -0.01 ? -net : 0.0,
+                'youAreOwed': net > 0.01 ? net : 0.0,
+              };
+            }
+            batchLoaded = true;
+          }
+        } on PostgrestException catch (e) {
+          if (!e.message.contains('get_all_friend_balances')) {
+            LoggerService.warning('get_all_friend_balances RPC: ${e.message}');
+          }
+        } catch (e) {
+          LoggerService.warning('get_all_friend_balances fallback: $e');
+        }
+        if (!batchLoaded) {
+          await Future.wait(friendIds.map((id) => getFriendBalance(id)));
+        }
       }
       for (final c in customFriends) {
-        final linkedId = c['linked_user_id'];
-        if (linkedId != null && _friendBalances.containsKey(linkedId)) {
-          _friendBalances[c['id']] = _friendBalances[linkedId]!;
-        } else {
-          _friendBalances[c['id']] =
-              await CustomFriendBalanceService.getBalance(c['id'].toString());
-        }
+        _friendBalances[c['id']] =
+            await CustomFriendBalanceService.getBalance(c['id'].toString());
       }
 
       // --- Fetch Pending Received Requests ---
@@ -213,6 +266,78 @@ class FriendProvider with ChangeNotifier {
     }
   }
 
+  /// Extracts a username/email from raw text or a friend invite link
+  /// (e.g. `io.supabase.shaire://add-friend/ZapLucky` or `@ZapLucky`).
+  static String normalizeFriendQuery(String rawInput) {
+    var input = rawInput.trim();
+    if (input.isEmpty) return '';
+    final lower = input.toLowerCase();
+    if (lower.startsWith('io.supabase.shaire://add-friend/') ||
+        lower.contains('/add-friend/')) {
+      final idx = lower.indexOf('/add-friend/');
+      input = input.substring(idx + '/add-friend/'.length).trim();
+      input = input.split('?').first.split('/').first.trim();
+      input = Uri.decodeComponent(input);
+    }
+    if (input.startsWith('@')) {
+      input = input.substring(1).trim();
+    }
+    return input;
+  }
+
+  /// Resolves a user by username or email via SECURITY DEFINER RPC (which can
+  /// search both `profiles.username` and `auth.users.email` case-insensitively),
+  /// falling back to direct `profiles` lookup if the RPC is not deployed yet.
+  Future<Map<String, dynamic>?> _findUserByUsernameOrEmail(String rawInput) async {
+    final input = normalizeFriendQuery(rawInput);
+    if (input.isEmpty) return null;
+
+    try {
+      final rpcRes = await _supabase.rpc(
+        'find_user_by_username_or_email',
+        params: {'p_query': input},
+      );
+      if (rpcRes is List && rpcRes.isNotEmpty) {
+        return Map<String, dynamic>.from(rpcRes.first as Map);
+      } else if (rpcRes is Map && rpcRes.isNotEmpty) {
+        return Map<String, dynamic>.from(rpcRes);
+      }
+      return null;
+    } on PostgrestException catch (e) {
+      if (!e.message.contains('find_user_by_username_or_email')) {
+        LoggerService.warning('find_user RPC error: ${e.message}');
+      }
+    } catch (e) {
+      LoggerService.warning('find_user RPC fallback: $e');
+    }
+
+    // Fallback 1: case-insensitive username lookup on profiles
+    try {
+      final byUsername = await _supabase
+          .from('profiles')
+          .select('id, username, full_name')
+          .ilike('username', input)
+          .limit(1);
+      if (byUsername.isNotEmpty) {
+        return Map<String, dynamic>.from(byUsername.first);
+      }
+    } catch (_) {}
+
+    // Fallback 2: case-insensitive email lookup on profiles (if column exists)
+    try {
+      final byEmail = await _supabase
+          .from('profiles')
+          .select('id, username, full_name')
+          .ilike('email', input)
+          .limit(1);
+      if (byEmail.isNotEmpty) {
+        return Map<String, dynamic>.from(byEmail.first);
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
   Future<void> sendFriendRequest(String usernameOrEmail) async {
     if (currentUserId == null) throw Exception("Not logged in");
     if (usernameOrEmail.trim().isEmpty) {
@@ -224,27 +349,24 @@ class FriendProvider with ChangeNotifier {
 
     try {
       // 1. Find the target user's ID
-      final potentialUsers = await _supabase
-          .from('profiles')
-          .select('id, username')
-          .or('username.eq.$usernameOrEmail,email.eq.$usernameOrEmail') // Assuming email is in auth.users, might need RPC if not on profile
-          .limit(1);
-
-      if (potentialUsers.isEmpty) {
+      final targetUser = await _findUserByUsernameOrEmail(usernameOrEmail);
+      if (targetUser == null) {
         throw Exception("User not found.");
       }
-      final targetUserId = potentialUsers[0]['id'];
+      final targetUserId = targetUser['id'] as String;
 
       if (targetUserId == currentUserId) {
         throw Exception("You cannot send a friend request to yourself.");
       }
 
       // 2. Check if friendship already exists (any status)
-      final existingFriendship = await _supabase
+      final existingList = await _supabase
           .from('friendships')
           .select('id, status')
           .or('and(user_id_1.eq.$currentUserId,user_id_2.eq.$targetUserId),and(user_id_1.eq.$targetUserId,user_id_2.eq.$currentUserId)')
-          .maybeSingle();
+          .limit(1);
+      final existingFriendship =
+          existingList.isNotEmpty ? existingList.first : null;
 
       if (existingFriendship != null) {
         if (existingFriendship['status'] == 'accepted') {
@@ -261,6 +383,14 @@ class FriendProvider with ChangeNotifier {
         'user_id_2': targetUserId,
         'status': 'pending',
       });
+      final senderName =
+          app_notif.NotificationService.currentUserDisplayName(_supabase);
+      await app_notif.NotificationService().notifyUsersBatch(
+        recipientUserIds: [targetUserId],
+        type: 'friend_request',
+        relatedEntityType: 'friendship',
+        contentBuilder: (_) => '$senderName sent you a friend request',
+      );
 
       // 4. Refresh data
       await fetchFriendsAndRequests(
@@ -289,12 +419,23 @@ class FriendProvider with ChangeNotifier {
 
       _pendingReceived.removeAt(idx);
       if (accept && req['sender_profile'] != null) {
+        final senderId = req['sender_profile']['id']?.toString();
         _friends.add({
-          'id': req['sender_profile']['id'],
+          'id': senderId,
           'username': req['sender_profile']['username'],
           'full_name': req['sender_profile']['full_name'],
           'avatar_url': req['sender_profile']['avatar_url'],
         });
+        if (senderId != null) {
+          final myName =
+              app_notif.NotificationService.currentUserDisplayName(_supabase);
+          app_notif.NotificationService().notifyUsersBatch(
+            recipientUserIds: [senderId],
+            type: 'friend_accepted',
+            relatedEntityType: 'friendship',
+            contentBuilder: (_) => '$myName accepted your friend request',
+          );
+        }
       }
 
       notifyListeners();
@@ -304,6 +445,23 @@ class FriendProvider with ChangeNotifier {
       fetchFriendsAndRequests(force: true);
     } catch (e, st) {
       LoggerService.error("Failed to respond", e, st);
+      rethrow;
+    }
+  }
+
+  Future<void> cancelFriendRequest(int friendshipId) async {
+    if (currentUserId == null) throw Exception("Not logged in");
+    try {
+      await _supabase
+          .from('friendships')
+          .delete()
+          .eq('id', friendshipId)
+          .eq('user_id_1', currentUserId!);
+      _pendingSent.removeWhere((r) => r['friendship_id'] == friendshipId);
+      notifyListeners();
+      await fetchFriendsAndRequests(force: true);
+    } catch (e, st) {
+      LoggerService.error("Failed to cancel friend request", e, st);
       rethrow;
     }
   }
@@ -346,57 +504,207 @@ class FriendProvider with ChangeNotifier {
     }
   }
 
-  Future<void> linkCustomFriend(
+  /// Migrates all local name-only expenses, settlements, and group memberships
+  /// to [targetUserId], then removes the redundant `custom_friends` row.
+  Future<void> _finalizeCustomFriendMerge(
+      String customFriendId, String targetUserId) async {
+    final userId = currentUserId;
+    if (userId == null) return;
+
+    try {
+      final localRecords =
+          await CustomFriendBalanceService.getExpenses(customFriendId);
+
+      for (final rec in localRecords) {
+        final isSettlement = rec['is_settlement'] == true;
+        final expId = (rec['expense_id'] as num?)?.toInt() ?? 0;
+        final totalAmount = _toDouble(rec['total_amount']);
+        final friendShare = _toDouble(rec['friend_share']);
+        final yourShare = _toDouble(rec['your_share']);
+        final paidByYou = rec['paid_by_you'] == true;
+        final desc = (rec['description'] ?? 'Expense').toString();
+        final dateStr =
+            (rec['date'] ?? DateTime.now().toIso8601String()).toString();
+
+        if (isSettlement && totalAmount > 0) {
+          try {
+            final fromId = paidByYou ? userId : targetUserId;
+            final toId = paidByYou ? targetUserId : userId;
+            final expRow = await _supabase
+                .from('expenses')
+                .insert({
+                  'description': desc,
+                  'total_amount': totalAmount,
+                  'currency': 'INR',
+                  'date': dateStr,
+                  'created_by': userId,
+                  'split_type': 'settlement',
+                  'category_id': 7,
+                  'created_at': dateStr,
+                  'updated_at': dateStr,
+                })
+                .select('id')
+                .single();
+            final newExpId = (expRow['id'] as num).toInt();
+            await _supabase.from('expense_participants').insert([
+              {
+                'expense_id': newExpId,
+                'user_id': fromId,
+                'share_amount': 0.0,
+                'paid_amount': totalAmount,
+                'settled': true,
+              },
+              {
+                'expense_id': newExpId,
+                'user_id': toId,
+                'share_amount': totalAmount,
+                'paid_amount': 0.0,
+                'settled': true,
+              },
+            ]);
+          } catch (e) {
+            LoggerService.warning('Could not migrate local settlement: $e');
+          }
+        } else if (expId > 0 && totalAmount > 0) {
+          try {
+            final existingParts = await _supabase
+                .from('expense_participants')
+                .select('user_id')
+                .eq('expense_id', expId);
+            final existingUids =
+                existingParts.map((p) => p['user_id'].toString()).toSet();
+
+            final rowsToInsert = <Map<String, dynamic>>[];
+            if (!existingUids.contains(userId)) {
+              rowsToInsert.add({
+                'expense_id': expId,
+                'user_id': userId,
+                'share_amount': yourShare,
+                'paid_amount': paidByYou ? totalAmount : 0.0,
+                'settled': false,
+              });
+            }
+            if (!existingUids.contains(targetUserId)) {
+              rowsToInsert.add({
+                'expense_id': expId,
+                'user_id': targetUserId,
+                'share_amount': friendShare,
+                'paid_amount': paidByYou ? 0.0 : totalAmount,
+                'settled': false,
+              });
+            }
+            if (rowsToInsert.isNotEmpty) {
+              await _supabase
+                  .from('expense_participants')
+                  .insert(rowsToInsert);
+            }
+          } catch (e) {
+            LoggerService.warning(
+                'Could not migrate local expense $expId participants: $e');
+          }
+        }
+      }
+
+      // Migrate any DB rows pointing at customFriendId
+      try {
+        await _supabase
+            .from('expense_participants')
+            .update({'user_id': targetUserId})
+            .eq('user_id', customFriendId);
+      } catch (_) {}
+      try {
+        await _supabase
+            .from('group_members')
+            .update({'user_id': targetUserId, 'custom_friend_id': null})
+            .eq('custom_friend_id', customFriendId);
+      } catch (_) {}
+      try {
+        await _supabase
+            .from('payments')
+            .update({'from_user_id': targetUserId})
+            .eq('from_user_id', customFriendId);
+        await _supabase
+            .from('payments')
+            .update({'to_user_id': targetUserId})
+            .eq('to_user_id', customFriendId);
+      } catch (_) {}
+
+      // Remove the now-merged custom_friends row and clear local cache
+      await _supabase.from('custom_friends').delete().eq('id', customFriendId);
+      await CustomFriendBalanceService.clearFriendData(customFriendId);
+      DataCache.instance.invalidate('expenses');
+      DataCache.instance.invalidate('overall_balances');
+      DataCache.instance.invalidate('groups');
+    } catch (e) {
+      LoggerService.warning('Error finalizing custom friend merge: $e');
+    }
+  }
+
+  /// Links a name-only friend to a real Shaire account.
+  ///
+  /// If you are already accepted friends, merges immediately and returns `true`.
+  /// Otherwise sends a pending friend request, keeps local expenses intact, and
+  /// returns `false` (auto-merges as soon as they accept).
+  Future<bool> linkCustomFriend(
       String customFriendId, String usernameOrEmail) async {
     if (currentUserId == null) throw Exception("Not logged in");
-    final input = usernameOrEmail.trim();
-    if (input.isEmpty) throw Exception("Please enter username or email");
+    final input = normalizeFriendQuery(usernameOrEmail);
+    if (input.isEmpty) throw Exception("Please enter username, email, or link");
 
     _isLoading = true;
     notifyListeners();
 
     try {
-      // 1. Find the target user's profile
-      final potentialUsers = await _supabase
-          .from('profiles')
-          .select('id, username, full_name')
-          .or('username.eq.$input,email.eq.$input')
-          .limit(1);
-
-      if (potentialUsers.isEmpty) {
+      final targetUser = await _findUserByUsernameOrEmail(input);
+      if (targetUser == null) {
         throw Exception("No user found with username or email: $input");
       }
 
-      final targetUserId = potentialUsers[0]['id'] as String;
+      final targetUserId = targetUser['id'] as String;
       if (targetUserId == currentUserId) {
         throw Exception("You cannot link your own account");
       }
 
-      // 2. Update custom_friends
-      await _supabase.from('custom_friends').update({
-        'linked_user_id': targetUserId,
-      }).eq('id', customFriendId);
-
-      // 3. Ensure friendship exists between users
-      final existingFriendship = await _supabase
+      // Check existing friendship status
+      final existingList = await _supabase
           .from('friendships')
           .select('id, status')
           .or('and(user_id_1.eq.$currentUserId,user_id_2.eq.$targetUserId),and(user_id_1.eq.$targetUserId,user_id_2.eq.$currentUserId)')
-          .maybeSingle();
+          .limit(1);
+      final existingFriendship =
+          existingList.isNotEmpty ? existingList.first : null;
 
+      final bool alreadyAccepted =
+          existingFriendship != null && existingFriendship['status'] == 'accepted';
+
+      if (alreadyAccepted) {
+        await _finalizeCustomFriendMerge(customFriendId, targetUserId);
+        await fetchFriendsAndRequests(force: true);
+        return true;
+      }
+
+      // Not accepted yet: send pending invite (if not already pending) and
+      // mark custom_friends.linked_user_id so it auto-merges on acceptance.
       if (existingFriendship == null) {
         await _supabase.from('friendships').insert({
           'user_id_1': currentUserId,
           'user_id_2': targetUserId,
-          'status': 'accepted',
+          'status': 'pending',
         });
-      } else if (existingFriendship['status'] == 'pending') {
+      } else if (existingFriendship['status'] == 'rejected') {
         await _supabase.from('friendships').update({
-          'status': 'accepted',
+          'user_id_1': currentUserId,
+          'user_id_2': targetUserId,
+          'status': 'pending',
         }).eq('id', existingFriendship['id']);
       }
 
+      await _supabase.from('custom_friends').update({
+        'linked_user_id': targetUserId,
+      }).eq('id', customFriendId);
+
       await fetchFriendsAndRequests(force: true);
+      return false;
     } catch (e) {
       LoggerService.error("Error linking custom friend", e);
       _isLoading = false;
@@ -409,6 +717,7 @@ class FriendProvider with ChangeNotifier {
     if (currentUserId == null) throw Exception("Not logged in");
     try {
       await _supabase.from('custom_friends').delete().eq('id', customFriendId);
+      await CustomFriendBalanceService.clearFriendData(customFriendId);
       await fetchFriendsAndRequests(force: true);
     } catch (e) {
       LoggerService.error("Error deleting custom friend", e);
@@ -511,8 +820,21 @@ class FriendProvider with ChangeNotifier {
     double paidToFriend = 0.0;
     double receivedFromFriend = 0.0;
 
-    final isCustomUnlinked =
-        profile?['is_custom'] == true && profile?['linked_user_id'] == null;
+    bool isCustomUnlinked = false;
+    if (profile?['is_custom'] == true) {
+      final candidateLinkedId = profile?['linked_user_id']?.toString();
+      if (candidateLinkedId != null && candidateLinkedId.isNotEmpty) {
+        final acceptedCheck = await _supabase
+            .from('friendships')
+            .select('id')
+            .or('and(user_id_1.eq.$userId,user_id_2.eq.$candidateLinkedId),and(user_id_1.eq.$candidateLinkedId,user_id_2.eq.$userId)')
+            .eq('status', 'accepted')
+            .limit(1);
+        isCustomUnlinked = acceptedCheck.isEmpty;
+      } else {
+        isCustomUnlinked = true;
+      }
+    }
 
     if (!isCustomUnlinked) {
       final targetUserId = profile?['linked_user_id'] ?? friendId;
@@ -527,12 +849,16 @@ class FriendProvider with ChangeNotifier {
 
         if (expensesRes is List) {
           for (final e in expensesRes) {
-            final amount = (e['total_amount'] as num).toDouble();
-            final yourShare = (e['your_share'] as num? ?? 0).toDouble();
-            final friendShare = (e['friend_share'] as num?)?.toDouble() ??
-                (amount > yourShare ? amount - yourShare : 0.0);
-            final youPaid = (e['you_paid'] as num? ?? 0).toDouble();
-            final friendPaid = (e['friend_paid'] as num? ?? 0).toDouble();
+            final amount = _toDouble(e['total_amount']);
+            final yourShare = _toDouble(e['your_share']);
+            final friendShare = e['friend_share'] != null
+                ? _toDouble(e['friend_share'])
+                : (amount > yourShare ? amount - yourShare : 0.0);
+            final youPaid = _toDouble(e['you_paid']);
+            final friendPaid = _toDouble(e['friend_paid']);
+            final desc = (e['description'] ?? '').toString();
+            final isSettlement = e['split_type'] == 'settlement' ||
+                desc.startsWith('Settlement — ');
 
             if (youPaid > 0 && friendShare > 0) {
               final coverage =
@@ -545,15 +871,27 @@ class FriendProvider with ChangeNotifier {
               expensesYouOwe += yourShare * coverage;
             }
 
+            if (isSettlement) {
+              payments.add({
+                'expense_id': e['id'],
+                'from_user_id': youPaid > 0 ? userId : targetUserId.toString(),
+                'to_user_id': youPaid > 0 ? targetUserId.toString() : userId,
+                'amount': amount,
+                'payment_date': e['date'],
+                'notes': desc,
+              });
+            }
+
             expenses.add({
-              'id': e['id'] as int,
-              'description': e['description'],
+              'id': (e['id'] as num).toInt(),
+              'description': desc,
               'amount': amount,
               'date': DateTime.parse(e['date'] as String),
               'creator_name': e['creator_name'],
               'your_share': yourShare,
               'you_paid': youPaid,
               'friend_paid': friendPaid,
+              'is_settlement_expense': isSettlement,
             });
           }
         }
@@ -568,7 +906,7 @@ class FriendProvider with ChangeNotifier {
           targetUserId.toString(),
         );
         for (final p in paymentsRes) {
-          final pAmt = (p['amount'] as num).toDouble();
+          final pAmt = _toDouble(p['amount']);
           if (p['from_user_id'] == userId) {
             paidToFriend += pAmt;
           } else {
