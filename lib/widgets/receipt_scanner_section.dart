@@ -25,7 +25,10 @@ class ReceiptScannerSection extends StatelessWidget {
   final VoidCallback? onBatchAssign;
   final Function(BillEntry item, int index) onEditItem;
   final VoidCallback? onDownloadPdf;
-  final VoidCallback? onAddCharge;
+
+  /// Adds a row typed into the inline "add" line at the end of the list.
+  final void Function(String description, double amount, BillEntryType type)?
+      onAddEntry;
   final Function(int index)? onDeleteItem;
   final Function(int index)? onAssignAllToItem;
   final File? receiptImageFile;
@@ -39,7 +42,7 @@ class ReceiptScannerSection extends StatelessWidget {
     required this.onBatchAssign,
     required this.onEditItem,
     this.onDownloadPdf,
-    this.onAddCharge,
+    this.onAddEntry,
     this.onDeleteItem,
     this.onAssignAllToItem,
     this.receiptImageFile,
@@ -54,7 +57,7 @@ class ReceiptScannerSection extends StatelessWidget {
         (receiptImageUrl != null && receiptImageUrl!.isNotEmpty);
 
     if (billEntries.isEmpty) {
-      if (onAddCharge == null && !hasAttachedBill) {
+      if (onAddEntry == null && !hasAttachedBill) {
         return const SizedBox.shrink();
       }
       return Padding(
@@ -66,16 +69,7 @@ class ReceiptScannerSection extends StatelessWidget {
               _buildAttachedBillCard(context),
               const SizedBox(height: 8),
             ],
-            if (onAddCharge != null)
-              OutlinedButton.icon(
-                icon: const Icon(Icons.add_circle_outline),
-                label:
-                    const Text('Add Custom Charge (Tax, Discount, Tip, etc.)'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(46),
-                ),
-                onPressed: onAddCharge,
-              ),
+            if (onAddEntry != null) InlineAddEntryRow(onAdd: onAddEntry!),
           ],
         ),
       );
@@ -123,36 +117,18 @@ class ReceiptScannerSection extends StatelessWidget {
         ),
         const SizedBox(height: 10),
 
-        // Action Buttons Row (Wrap to prevent overflow on all screen sizes)
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            if (onAddCharge != null)
-              OutlinedButton.icon(
-                icon: const Icon(Icons.add_circle_outline, size: 16),
-                label: const Text('Add Charge'),
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                ),
-                onPressed: onAddCharge,
-              ),
-            if (onBatchAssign != null)
-              OutlinedButton.icon(
-                icon: const Icon(Icons.people_outline, size: 16),
-                label: const Text('Batch Assign'),
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                ),
-                onPressed: onBatchAssign,
-              ),
-          ],
-        ),
-        const SizedBox(height: 12),
+        if (onBatchAssign != null) ...[
+          OutlinedButton.icon(
+            icon: const Icon(Icons.people_outline, size: 16),
+            label: const Text('Batch Assign'),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            ),
+            onPressed: onBatchAssign,
+          ),
+          const SizedBox(height: 12),
+        ],
 
         // Bill items list
         ListView.builder(
@@ -273,6 +249,8 @@ class ReceiptScannerSection extends StatelessWidget {
             );
           },
         ),
+
+        if (onAddEntry != null) InlineAddEntryRow(onAdd: onAddEntry!),
 
         const SizedBox(height: 20),
       ],
@@ -419,251 +397,176 @@ class _AssignItemDialogState extends State<AssignItemDialog> {
   }
 }
 
-class AddCustomChargeDialog extends StatefulWidget {
-  final List<String> allNames;
-  final Function({
-    required String description,
-    required double amount,
-    required BillEntryType type,
-    required List<String> assignedTo,
-  }) onAdd;
+/// The last line of the items list: a "+" button and two blank fields
+/// (name, amount). Focusing either field reveals the type choice
+/// (Item by default, Tax/Fee, Discount). Tapping "+" or pressing done on the
+/// amount adds the row and clears the line for the next one.
+class InlineAddEntryRow extends StatefulWidget {
+  final void Function(String description, double amount, BillEntryType type)
+      onAdd;
 
-  const AddCustomChargeDialog({
-    super.key,
-    required this.allNames,
-    required this.onAdd,
-  });
+  const InlineAddEntryRow({super.key, required this.onAdd});
 
   @override
-  State<AddCustomChargeDialog> createState() => _AddCustomChargeDialogState();
+  State<InlineAddEntryRow> createState() => _InlineAddEntryRowState();
 }
 
-class _AddCustomChargeDialogState extends State<AddCustomChargeDialog> {
-  final _formKey = GlobalKey<FormState>();
-  final _descController = TextEditingController();
+class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
+  final _nameController = TextEditingController();
   final _amountController = TextEditingController();
+  final _nameFocus = FocusNode();
+  final _amountFocus = FocusNode();
+  BillEntryType _type = BillEntryType.item;
+  String? _error;
 
-  BillEntryType _selectedType = BillEntryType.tax;
-  bool _splitWithEveryone = true;
-  late List<String> _selectedAssignees;
+  bool get _expanded =>
+      _nameFocus.hasFocus ||
+      _amountFocus.hasFocus ||
+      _nameController.text.isNotEmpty ||
+      _amountController.text.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
-    _selectedAssignees = List<String>.from(widget.allNames);
+    _nameFocus.addListener(_refresh);
+    _amountFocus.addListener(_refresh);
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _descController.dispose();
+    _nameController.dispose();
     _amountController.dispose();
+    _nameFocus.dispose();
+    _amountFocus.dispose();
     super.dispose();
   }
 
-  List<String> get _quickSuggestions {
-    switch (_selectedType) {
-      case BillEntryType.tax:
-        return ['GST (5%)', 'Service Fee', 'Delivery', 'Packaging'];
-      case BillEntryType.discount:
-        return ['Promo Discount', 'Flat Off', 'Coupon', 'Special Offer'];
+  String _defaultName(BillEntryType type) {
+    switch (type) {
       case BillEntryType.item:
-        return ['Tip', 'Extra Dish', 'Drinks', 'Cover Charge'];
+        return 'Item';
+      case BillEntryType.tax:
+        return 'Tax/Fee';
+      case BillEntryType.discount:
+        return 'Discount';
     }
+  }
+
+  void _submit() {
+    final amount = double.tryParse(_amountController.text.trim());
+    if (amount == null || amount <= 0) {
+      setState(() => _error = 'Enter an amount greater than 0');
+      _amountFocus.requestFocus();
+      return;
+    }
+    final name = _nameController.text.trim().isEmpty
+        ? _defaultName(_type)
+        : _nameController.text.trim();
+    widget.onAdd(name, amount, _type);
+    setState(() {
+      _nameController.clear();
+      _amountController.clear();
+      _type = BillEntryType.item;
+      _error = null;
+    });
+    // Ready for the next row straight away.
+    _nameFocus.requestFocus();
   }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Add Custom Charge'),
-      content: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDiscount = _type == BillEntryType.discount;
+
+    // One tap region for the whole line, so tapping a type chip doesn't
+    // count as tapping outside the text field.
+    return TextFieldTapRegion(
+      child: Card(
+        margin: const EdgeInsets.only(bottom: 8.0),
+        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Charge Type Selector
-              SegmentedButton<BillEntryType>(
-                segments: const [
-                  ButtonSegment(
-                    value: BillEntryType.tax,
-                    label: Text('Tax/Fee', style: TextStyle(fontSize: 12)),
+              Row(
+                children: [
+                  IconButton(
+                    icon: Icon(Icons.add_circle, color: colorScheme.primary),
+                    tooltip: 'Add',
+                    onPressed: _submit,
                   ),
-                  ButtonSegment(
-                    value: BillEntryType.discount,
-                    label: Text('Discount', style: TextStyle(fontSize: 12)),
+                  Expanded(
+                    child: TextField(
+                      controller: _nameController,
+                      focusNode: _nameFocus,
+                      textCapitalization: TextCapitalization.sentences,
+                      textInputAction: TextInputAction.next,
+                      onChanged: (_) => _refresh(),
+                      onSubmitted: (_) => _amountFocus.requestFocus(),
+                      decoration: InputDecoration(
+                        hintText: 'Add ${_defaultName(_type).toLowerCase()}',
+                        border: InputBorder.none,
+                        isDense: true,
+                      ),
+                    ),
                   ),
-                  ButtonSegment(
-                    value: BillEntryType.item,
-                    label: Text('Item/Other', style: TextStyle(fontSize: 12)),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 96,
+                    child: TextField(
+                      controller: _amountController,
+                      focusNode: _amountFocus,
+                      textAlign: TextAlign.end,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      textInputAction: TextInputAction.done,
+                      onChanged: (_) {
+                        if (_error != null) _error = null;
+                        _refresh();
+                      },
+                      onSubmitted: (_) => _submit(),
+                      decoration: InputDecoration(
+                        hintText: '0.00',
+                        prefixText: isDiscount ? '- ' : null,
+                        border: InputBorder.none,
+                        isDense: true,
+                      ),
+                    ),
                   ),
                 ],
-                selected: {_selectedType},
-                onSelectionChanged: (Set<BillEntryType> newSelection) {
-                  setState(() {
-                    _selectedType = newSelection.first;
-                  });
-                },
               ),
-              const SizedBox(height: 16),
-
-              // Description
-              TextFormField(
-                controller: _descController,
-                decoration: InputDecoration(
-                  labelText: 'Description / Name',
-                  hintText: _selectedType == BillEntryType.discount
-                      ? 'e.g. Promo Code'
-                      : _selectedType == BillEntryType.tax
-                          ? 'e.g. GST (5%)'
-                          : 'e.g. Service Tip',
-                  isDense: true,
+              if (_expanded)
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, bottom: 6),
+                  child: Wrap(
+                    spacing: 6,
+                    children: [
+                      for (final t in BillEntryType.values)
+                        ChoiceChip(
+                          label: Text(_defaultName(t),
+                              style: const TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                          selected: _type == t,
+                          onSelected: (_) => setState(() => _type = t),
+                        ),
+                    ],
+                  ),
                 ),
-                validator: (val) {
-                  if (val == null || val.trim().isEmpty) {
-                    return 'Please enter a description';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 8),
-
-              // Quick preset chips
-              Wrap(
-                spacing: 6,
-                children: _quickSuggestions.map((suggestion) {
-                  return ActionChip(
-                    label:
-                        Text(suggestion, style: const TextStyle(fontSize: 11)),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () {
-                      _descController.text = suggestion;
-                    },
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 16),
-
-              // Amount
-              TextFormField(
-                controller: _amountController,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: _selectedType == BillEntryType.discount
-                      ? 'Discount Amount'
-                      : 'Charge Amount',
-                  prefixText:
-                      _selectedType == BillEntryType.discount ? '- ' : '+ ',
-                  isDense: true,
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, bottom: 6),
+                  child: Text(_error!,
+                      style: TextStyle(color: colorScheme.error, fontSize: 12)),
                 ),
-                validator: (val) {
-                  if (val == null || val.trim().isEmpty) {
-                    return 'Please enter an amount';
-                  }
-                  final parsed = double.tryParse(val.trim());
-                  if (parsed == null || parsed <= 0) {
-                    return 'Please enter a valid amount > 0';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
-
-              // Assignee Selection
-              const Text('Who shares this charge?',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-              RadioGroup<bool>(
-                groupValue: _splitWithEveryone,
-                onChanged: (val) {
-                  if (val == null) return;
-                  setState(() {
-                    _splitWithEveryone = val;
-                    if (val) {
-                      _selectedAssignees = List<String>.from(widget.allNames);
-                    }
-                  });
-                },
-                child: const Column(
-                  children: [
-                    RadioListTile<bool>(
-                      title: Text('Split with everyone',
-                          style: TextStyle(fontSize: 13)),
-                      value: true,
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                    ),
-                    RadioListTile<bool>(
-                      title: Text('Select specific people',
-                          style: TextStyle(fontSize: 13)),
-                      value: false,
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                    ),
-                  ],
-                ),
-              ),
-
-              if (!_splitWithEveryone) ...[
-                Divider(color: Theme.of(context).dividerColor),
-                ...widget.allNames.map((name) {
-                  return CheckboxListTile(
-                    title: Text(name, style: const TextStyle(fontSize: 13)),
-                    value: _selectedAssignees.contains(name),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    onChanged: (bool? checked) {
-                      setState(() {
-                        if (checked == true) {
-                          if (!_selectedAssignees.contains(name)) {
-                            _selectedAssignees.add(name);
-                          }
-                        } else {
-                          _selectedAssignees.remove(name);
-                        }
-                      });
-                    },
-                  );
-                }),
-              ],
             ],
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () {
-            FocusManager.instance.primaryFocus?.unfocus();
-            Navigator.pop(context);
-          },
-          child: const Text('CANCEL'),
-        ),
-        ElevatedButton(
-          onPressed: () {
-            if (_formKey.currentState!.validate()) {
-              if (_selectedAssignees.isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                      content:
-                          Text('Please select at least one person to assign')),
-                );
-                return;
-              }
-
-              FocusManager.instance.primaryFocus?.unfocus();
-              final amount = double.parse(_amountController.text.trim());
-              widget.onAdd(
-                description: _descController.text.trim(),
-                amount: amount,
-                type: _selectedType,
-                assignedTo: _selectedAssignees,
-              );
-              Navigator.pop(context);
-            }
-          },
-          child: const Text('ADD'),
-        ),
-      ],
     );
   }
 }

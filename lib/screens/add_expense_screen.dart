@@ -826,8 +826,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     try {
       final currentUserId = _supabase.auth.currentUser?.id;
-      final members = await _contacts.groupMembers(groupId,
-          excludeUserId: currentUserId);
+      final members =
+          await _contacts.groupMembers(groupId, excludeUserId: currentUserId);
 
       if (!mounted) return;
       int added = 0;
@@ -1113,7 +1113,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not load contacts: ${friendlyError(e)}')),
+          SnackBar(
+              content: Text('Could not load contacts: ${friendlyError(e)}')),
         );
         setState(() => _isLoading = false);
       }
@@ -1173,7 +1174,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(widget.editingExpense != null ? 'Edit Expense' : 'Add Expense',
+          title: Text(
+              widget.editingExpense != null ? 'Edit Expense' : 'Add Expense',
               style: Theme.of(context).textTheme.headlineMedium),
           actions: [
             IconButton(
@@ -1382,7 +1384,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                           ? _showBatchAssignmentOptions
                           : null,
                       onEditItem: _assignItemToContacts,
-                      onAddCharge: _showAddCustomChargeDialog,
+                      onAddEntry: _addBillEntry,
                       onDeleteItem: _deleteBillEntry,
                       onAssignAllToItem: (index) {
                         if (index < 0 || index >= _billEntries.length) return;
@@ -2076,50 +2078,35 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     }
   }
 
-  void _showAddCustomChargeDialog() {
-    FocusManager.instance.primaryFocus?.unfocus();
-
-    final allNames =
-        _selectedContactsData.map((c) => c['name'] as String).toList();
-    allNames.add('You');
-
-    showDialog(
-      context: context,
-      builder: (context) => AddCustomChargeDialog(
-        allNames: allNames,
-        onAdd: ({
-          required String description,
-          required double amount,
-          required BillEntryType type,
-          required List<String> assignedTo,
-        }) {
-          FocusManager.instance.primaryFocus?.unfocus();
-          setState(() {
-            _billEntries.add(
-              BillEntry(
-                description: description,
-                amount: amount,
-                assignedTo: assignedTo,
-                type: type,
-              ),
-            );
-
-            _recalculateTotalFromBillEntries();
-            _updateAmountsBasedOnItemAssignments();
-          });
-
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Added "$description" successfully!',
-                style: const TextStyle(color: AppSemanticColors.onPositiveFill),
-              ),
-              backgroundColor: AppSemanticColors.positiveFill,
-            ),
-          );
-        },
-      ),
-    );
+  /// Adds a row from the inline add line, shared with everyone by default.
+  /// Items go before taxes and discounts so those stay at the bottom.
+  void _addBillEntry(String description, double amount, BillEntryType type) {
+    final allNames = [
+      'You',
+      ..._selectedContactsData.map((c) => c['name'].toString()),
+    ];
+    setState(() {
+      final entry = BillEntry(
+        description: description,
+        amount: amount,
+        assignedTo: allNames,
+        type: type,
+      );
+      if (type == BillEntryType.item) {
+        final firstCharge =
+            _billEntries.indexWhere((e) => e.type != BillEntryType.item);
+        if (firstCharge == -1) {
+          _billEntries.add(entry);
+        } else {
+          _billEntries.insert(firstCharge, entry);
+        }
+      } else {
+        _billEntries.add(entry);
+      }
+      _recalculateTotalFromBillEntries();
+      _updateAmountsBasedOnItemAssignments();
+    });
+    _scheduleAutoSave();
   }
 
   void _deleteBillEntry(int index) {
@@ -2338,7 +2325,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         orElse: () => c,
       );
       final isCustom = c['is_custom'] == true || known['is_custom'] == true;
-      final linked = (c['linked_user_id'] ?? known['linked_user_id'])?.toString();
+      final linked =
+          (c['linked_user_id'] ?? known['linked_user_id'])?.toString();
       final hasLinked = linked != null && linked.isNotEmpty;
       out.add(_SplitParticipant(
         key: id,
@@ -2575,9 +2563,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           relatedEntityId: expenseId,
           relatedEntityType: 'expense',
           contentBuilder: (uid) {
-            final total = CurrencyProvider.formatAmountIn(totalAmount, currencyCode);
-            final share =
-                CurrencyProvider.formatAmountIn(shareByUser[uid] ?? 0.0, currencyCode);
+            final total =
+                CurrencyProvider.formatAmountIn(totalAmount, currencyCode);
+            final share = CurrencyProvider.formatAmountIn(
+                shareByUser[uid] ?? 0.0, currencyCode);
             return isEdit
                 ? '$actorName updated "$desc" ($total) — your share: $share'
                 : '$actorName added "$desc" ($total) — your share: $share';
@@ -2624,6 +2613,6 @@ class _SplitParticipant {
   });
 
   /// The same person stored by their shadow-profile user id.
-  _SplitParticipant asRegistered() => _SplitParticipant(
-      key: key, name: name, userId: customFriendId ?? userId);
+  _SplitParticipant asRegistered() =>
+      _SplitParticipant(key: key, name: name, userId: customFriendId ?? userId);
 }

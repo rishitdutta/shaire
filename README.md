@@ -1,139 +1,159 @@
 # ![Shaire App](assets/images/logo-full.png?text=Shaire+App+Logo)
 
-A modern expense sharing and financial tracking application with AI-powered insights.
+Split bills, simplify group debts, and track spending with AI receipt scanning.
 
-## About
-
-Shaire is a comprehensive expense-sharing application designed to simplify group expenses, track personal finances, and provide AI-powered insights for better financial management. Split bills with friends, track group expenses, and visualize your spending patterns - all in one intuitive app.
-
-## Key Features
-
-### Core Features
-
-- **Group Expense Management**: Create groups and track shared expenses
-- **Friend-to-Friend Expense Sharing**: Split expenses between individuals
-- **Receipt Scanning**: Capture receipts to automatically input expenses
-- **Bill Itemization**: Split individual items on a bill among different people
-- **Multiple Payment Methods**: Track payments through various methods
-- **Balance Tracking**: See who owes what at a glance
-- **Real-time Notifications**: Stay updated on expense activities
-
-### AI/ML Features
-
-- **Smart Receipt OCR**: Extract items, prices, and merchant details from receipt photos
-- **Expense Categorization**: Automatically classify expenses based on descriptions
-- **Predictive Spending Analysis**: ML models forecast future spending based on past patterns
-- **Personalized Insights**: Get AI-generated insights about spending habits
-- **Daily/Weekly/Monthly Predictions**: View forecasted expense amounts for upcoming periods
-- **Category-based Spending Analysis**: See where your money goes with smart categorization
+Shaire is an open-source Flutter app backed by Supabase for managing shared expenses between friends and groups. Scan receipts into itemized splits with Gemini, simplify tangled group debts with an interactive graph, work offline without losing edits, and export statements as PDF or CSV.
 
 ## Screenshots
 
 <table>
   <tr>
-  <td><img src="screenshots/landing-dark.png" alt="Landing Screen Dark"/></td>
+    <td><img src="screenshots/landing-dark.png" alt="Landing Screen Dark"/></td>
     <td><img src="screenshots/home.png" alt="Home Screen"/></td>
     <td><img src="screenshots/add-expense.png" alt="Add Expense Screen"/></td>
   </tr>
 </table>
 
-## Architecture
+## Features
 
-Shaire is built using:
+### Expense Splitting & Settlements
 
-- **Flutter**: Cross-platform UI framework using **Dart** programming Language.
-- **Supabase**: Backend-as-a-Service for authentication, **PostgreSQL** database, and storage
-- **Provider**: State management
-- **Machine Learning**: Custom models trained using **TensorFlow** and **Scikit-Learn** for expense prediction and categorization
-- **Gemini API**: For receipt processing and data extraction
+- **Flexible splits** — Split equally, by exact amounts, or by percentage, with single or multiple payers. All split math runs in integer cents so shares always add up to the exact bill total.
+- **Per-member group splits** — Selecting a group expands its members so you can include or exclude specific people while keeping the expense tagged to the group.
+- **Friends & custom contacts** — Add registered users by username, email, or `io.supabase.shaire://add-friend` deep link, or track balances with custom (unlinked) friends and link them later.
+- **Explicit settlements** — Record full or partial settlements in either direction with optional notes and full history.
+- **Drafts & quick tags** — Unfinished expenses auto-save locally; reusable quick tags speed up repeat entries.
 
-## Data Model
+### AI Receipt Scanning & Analytics
 
-The application uses a relational database with the following key entities:
+- **Receipt OCR & itemization** — Snap or upload a receipt photo to extract merchant name, date, total, individual line items, taxes/fees, and discounts via the `scan-receipt` Supabase Edge Function (`gemini-2.5-flash`), then assign items to individual people.
+- **Spending charts & forecasting** — View category breakdowns, weekly spending trends, and paid-breakdown charts, alongside daily/weekly/monthly spending forecasts.
 
-- Users & Profiles
-- Friendships
-- Groups & Group Members
-- Expenses & Expense Participants
-- Payments
-- Receipts
-- Analytics & Predictions
+### Group Debt Simplification
 
-## ML Model Architecture
+- **Minimum-cash-flow simplification** — Reduces circular or multi-hop group debts to the fewest transfers needed, computed independently per currency so different currencies are never mixed.
+- **Interactive debt graph** — Visualizes who owes whom as a directed graph with tap-to-highlight per member and pinch-to-zoom for larger groups.
 
-Our machine learning features are powered by:
+### Reliability, Sync & Exports
 
-1. **Time Series Analysis**: For spending predictions
-2. **Natural Language Processing**: For expense categorization based on descriptions
-3. **Computer Vision**: For receipt processing and information extraction
-4. **Clustering Algorithms**: For spending pattern analysis
+- **Offline mutation queue** — Expense creates, edits, and deletes queue locally when offline and replay idempotently on reconnect, with a visible retry/discard list for server-rejected writes.
+- **Memory cache + Supabase Realtime** — Per-key TTL caching keeps tab switches instant while a shared `postgres_changes` channel syncs cross-device updates.
+- **PDF & CSV exports** — Generate formatted split-bill PDF statements (with optional receipt image) and export full expense and settlement history to CSV.
+- **Multi-currency & adaptive UI** — Supports INR (default), USD, EUR, GBP, JPY, AUD, and CAD; adapts from a bottom navigation bar on phones to a `NavigationRail` on wider screens (`>= 720 dp`) with system/light/dark themes.
+- **Android OTA updates** — Checks GitHub Releases for newer APKs and prompts in-app updates.
+
+## Tech Stack
+
+| Layer | Technology |
+| --- | --- |
+| Client | Flutter, Dart (`^3.5.4`), Provider, `fl_chart`, `pdf` / `printing`, `ota_update` |
+| Backend | Supabase (Auth, PostgreSQL with RLS & RPCs, Realtime, Storage, Edge Functions) |
+| Receipt OCR | Google Gemini (`gemini-2.5-flash`) via `supabase/functions/scan-receipt` |
+| Spending Forecast | Python prediction service (`PredictionService`) |
+
+## Project Structure
+
+```text
+shaire/
+├── lib/
+│   ├── database/          # Supabase table/RPC models & DAOs (expenses, groups, payments, etc.)
+│   ├── models/            # Expense categories and ledger row models
+│   ├── providers/         # ChangeNotifier state (expenses, groups, friends, currency, analytics, predictions)
+│   ├── screens/           # App screens (home, groups, expenses, add expense, activity, profile, auth)
+│   ├── services/          # Split calculator, debt simplification, offline queue, cache, realtime, PDF/CSV export, OTA updates
+│   ├── theme/             # Light/dark palettes and semantic color tokens
+│   ├── widgets/           # Debt graph, receipt scanner, split controls, charts, notifications sheet
+│   ├── main.dart
+│   └── widgetbook.dart    # Component showcase
+├── database/
+│   └── migrations/        # Ordered PostgreSQL migrations and RPC definitions
+├── supabase/
+│   └── functions/
+│       └── scan-receipt/  # Deno Edge Function calling Gemini 2.5 Flash
+└── test/                  # Unit and widget tests
+```
 
 ## Getting Started
 
 ### Prerequisites
 
-- Flutter SDK
-- Supabase account
-- Gemini API key
+- Flutter SDK (Dart `^3.5.4`)
+- A Supabase project
+- A Google AI Studio API key (for receipt scanning)
+- Supabase CLI (to deploy the Edge Function)
 
-### Installation
-
-1. Clone the repository:
+### 1. Clone and install dependencies
 
 ```bash
-git clone https://github.com/yourusername/shaire.git
+git clone https://github.com/rishitdutta/shaire.git
 cd shaire
-```
-
-2. Install dependencies:
-
-```bash
 flutter pub get
 ```
 
-3. Configure environment variables:
-   Copy `.env.example` to `.env` and fill in your keys:
-   ```bash
-   cp .env.example .env
-   ```
+### 2. Configure public environment variables
 
-4. Run the app:
+Create `.env.public` at the project root using `.env.example` as a reference:
 
-```bash
-flutter run --dart-define-from-file=.env
+```env
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your-anon-key
 ```
 
-## Database Setup
+`.env.public` is bundled as a Flutter asset so plain `flutter run` works out of the box. Put only public Supabase values here—never add `GEMINI_API_KEY` or service-role keys. You can also override these at build time with `--dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...`.
 
-Execute the SQL scripts in the `database` folder to create the necessary:
+### 3. Set up the Supabase database & auth
 
-- Tables
-- Stored procedures
-- RLS policies
-- Triggers
+Run the SQL migrations in `database/migrations/` in chronological order in your Supabase SQL Editor:
 
-## Future Roadmap
+1. `20261205_baseline_rpcs.sql`
+2. `20261206_group_expenses_rpc.sql`
+3. `20261207_atomic_expense_save.sql`
+4. `20261208_safe_reset_and_write_rules.sql`
+5. `20261209_settlement_kind_and_balances.sql`
 
-- **Advanced ML Models**: Enhanced prediction accuracy
-- **Budget Management**: Set and track spending limits
-- **Debt Consolidation**: Simplify multiple debts between friends
-- **Integration with Payment Services**: Direct settlement via payment apps
-- **Social Features**: Comments and reactions on expenses
+Under **Authentication → URL Configuration**, add the mobile deep-link redirects:
+
+- `io.supabase.shaire://login-callback/`
+- `io.supabase.shaire://reset-password/`
+
+*(Optional, for instant cross-device sync)* Under **Database → Replication**, add the app tables (`expenses`, `expense_participants`, `payments`, `balances`, `groups`, `group_members`, `friendships`, `custom_friends`, `notifications`, `profiles`) to the `supabase_realtime` publication.
+
+### 4. Deploy the receipt-scanning Edge Function
+
+The Gemini API key stays server-side in Supabase secrets and is never shipped in the app binary:
+
+```bash
+supabase secrets set GEMINI_API_KEY=your-gemini-api-key
+supabase functions deploy scan-receipt
+```
+
+### 5. Run the app
+
+```bash
+flutter run
+```
+
+## Development & Testing
+
+```bash
+# Run unit and widget tests
+flutter test
+
+# Static analysis
+flutter analyze
+
+# Launch the Widgetbook component catalog
+flutter run -t lib/widgetbook.dart
+```
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Issues and pull requests are welcome. If you're changing split math, balance logic, or offline sync, please add or update tests in `test/` and make sure `flutter test` and `flutter analyze` pass before opening a PR.
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## Acknowledgements
-
-- [Flutter](https://flutter.dev/)
-- [Supabase](https://supabase.io/)
-- [TensorFlow](https://www.tensorflow.org/)
+Licensed under the GNU General Public License v3.0.
 
 ---
 
-\*Made with ❤️ by Team **VCRAM\***
+Built by Team **VCRAM**
