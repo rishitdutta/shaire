@@ -5,10 +5,11 @@ import 'package:shaire/providers/expense_provider.dart';
 import '../providers/currency_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/app_update_service.dart';
 import '../services/logger_service.dart';
 import '../widgets/skeleton_loaders.dart';
+import '../widgets/update_dialog.dart';
 import '../services/expense_draft_service.dart';
-import '../services/offline_queue_service.dart';
 import '../services/offline_queue_service.dart';
 import '../database/expense.dart';
 import '../theme/theme.dart';
@@ -42,6 +43,14 @@ class _HomeScreenState extends State<HomeScreen>
       duration: const Duration(milliseconds: 800),
     )..forward();
     _loadHiddenActivityIds().then((_) => _fetchData());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkForAppUpdate());
+  }
+
+  Future<void> _checkForAppUpdate() async {
+    final info = await AppUpdateService.checkForUpdate();
+    if (info != null && mounted) {
+      await showAppUpdateDialog(context, info);
+    }
   }
 
   Future<void> _loadHiddenActivityIds() async {
@@ -448,6 +457,7 @@ class _HomeScreenState extends State<HomeScreen>
     BuildContext context,
     String label,
     double amount,
+    String currencyCode,
     Color iconColor,
     IconData icon,
   ) {
@@ -482,7 +492,7 @@ class _HomeScreenState extends State<HomeScreen>
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    currencyProvider.format(amount),
+                    currencyProvider.formatIn(amount, currencyCode),
                     style: theme.textTheme.titleMedium!.copyWith(
                       fontWeight: FontWeight.bold,
                       color: theme.colorScheme.onSurface,
@@ -587,10 +597,11 @@ class _HomeScreenState extends State<HomeScreen>
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
               FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
-                  currencyProvider.format(amount),
+                  currencyProvider.formatIn(amount, expense.currency),
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
@@ -615,15 +626,14 @@ class _HomeScreenState extends State<HomeScreen>
       if (_hiddenActivityIds.contains(expenseId)) continue;
 
       final dateKey = _formatDateKey(expense.date);
-      final isMyExpense = expenseProvider.didCurrentUserPay(expense);
 
       (groupedActivities[dateKey] ??= []).add({
         'id': expenseId,
         'expense': expense,
         'title': expense.description,
-        'action': isMyExpense ? 'You paid' : 'Someone paid',
+        'action': expenseProvider.payerLabelFor(expense),
         'amount': expense.totalAmount,
-        'icon': expense.splitType == 'settlement' ? Icons.handshake : _getCategoryIcon(expense.categoryName),
+        'icon': expense.isSettlement ? Icons.handshake : _getCategoryIcon(expense.categoryName),
       });
     }
 
@@ -724,7 +734,13 @@ class _HomeScreenState extends State<HomeScreen>
     final youGet = expenseProvider.youGet;
     final youOwe = expenseProvider.youOwe;
     final netBalance = youGet - youOwe;
+    final balanceCurrency = expenseProvider.balanceCurrency;
     final currencyProvider = Provider.of<CurrencyProvider>(context);
+    // Balances in other currencies are listed, never added to the total.
+    final otherCurrencies = expenseProvider.totalsByCurrency.entries
+        .where((e) => e.key != balanceCurrency)
+        .where((e) => e.value.youGet >= 0.01 || e.value.youOwe >= 0.01)
+        .toList();
     final positive = netBalance >= 0;
     final netColor = positive
         ? AppSemanticColors.positive(context)
@@ -781,7 +797,7 @@ class _HomeScreenState extends State<HomeScreen>
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    currencyProvider.format(netBalance),
+                    currencyProvider.formatIn(netBalance, balanceCurrency),
                     style: theme.textTheme.headlineMedium!.copyWith(
                       fontWeight: FontWeight.bold,
                       color: netColor,
@@ -803,6 +819,7 @@ class _HomeScreenState extends State<HomeScreen>
                         context,
                         'You Get',
                         youGet,
+                        balanceCurrency,
                         AppSemanticColors.positive(context),
                         Icons.arrow_upward,
                       ),
@@ -811,18 +828,113 @@ class _HomeScreenState extends State<HomeScreen>
                         context,
                         'You Owe',
                         youOwe,
+                        balanceCurrency,
                         AppSemanticColors.negative(context),
                         Icons.arrow_downward,
                       ),
                     ],
                   ),
                 ),
+                for (final e in otherCurrencies)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      [
+                        if (e.value.youGet >= 0.01)
+                          'You get ${currencyProvider.formatIn(e.value.youGet, e.key)}',
+                        if (e.value.youOwe >= 0.01)
+                          'you owe ${currencyProvider.formatIn(e.value.youOwe, e.key)}',
+                      ].join(' · ').replaceFirstMapped(
+                          RegExp(r'^y'), (m) => 'Y'),
+                      style: theme.textTheme.bodySmall!.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  /// Lists offline changes the server rejected, with retry and discard.
+  Future<void> _reviewFailedChanges() async {
+    final items = await OfflineQueueService.instance.failedItems();
+    if (!mounted || items.isEmpty) return;
+    String describe(Map<String, dynamic> item) {
+      final payload = item['payload'] as Map? ?? const {};
+      final expense = (payload['expense'] ?? payload['updates']) as Map?;
+      final name = expense?['description']?.toString();
+      switch (item['type']) {
+        case 'create_expense':
+          return 'New expense "${name ?? 'Expense'}"';
+        case 'update_expense':
+          return 'Edit to "${name ?? 'an expense'}"';
+        case 'delete_expenses':
+          return 'Deleting ${(payload['ids'] as List?)?.length ?? 0} expense(s)';
+        default:
+          return 'Change';
+      }
+    }
+
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Changes that couldn't be saved"),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final item in items)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(describe(item)),
+                  subtitle: Text(item['error']?.toString() ?? 'Unknown error'),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'discard'),
+            child: const Text('DISCARD'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('CLOSE'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, 'retry'),
+            child: const Text('TRY AGAIN'),
+          ),
+        ],
+      ),
+    );
+    if (action == 'retry') {
+      final synced = await OfflineQueueService.instance.retryFailed();
+      if (synced > 0 && mounted) _fetchData(force: true);
+    } else if (action == 'discard' && mounted) {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Discard these changes?'),
+          content: const Text(
+              'They were never saved online, so they will be lost.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('CANCEL')),
+            ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('DISCARD')),
+          ],
+        ),
+      );
+      if (sure == true) await OfflineQueueService.instance.discardFailed();
+    }
   }
 
   @override
@@ -838,6 +950,7 @@ class _HomeScreenState extends State<HomeScreen>
     return Scaffold(
       body: SafeArea(
         top: false,
+        bottom: false,
         child: RefreshIndicator(
           onRefresh: () => _fetchData(force: true),
           child: CustomScrollView(
@@ -995,9 +1108,9 @@ class _HomeScreenState extends State<HomeScreen>
               ),
               SliverToBoxAdapter(
                 child: ValueListenableBuilder<int>(
-                  valueListenable: OfflineQueueService.instance.pendingCount,
-                  builder: (context, pending, _) {
-                    if (pending == 0) return const SizedBox.shrink();
+                  valueListenable: OfflineQueueService.instance.failedCount,
+                  builder: (context, failed, _) {
+                    if (failed == 0) return const SizedBox.shrink();
                     final theme = Theme.of(context);
                     return Padding(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -1005,47 +1118,26 @@ class _HomeScreenState extends State<HomeScreen>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: theme.colorScheme.surfaceContainerHighest,
+                          color: theme.colorScheme.errorContainer,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                              color: theme.colorScheme.outlineVariant),
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.cloud_off_outlined,
-                                size: 18, color: theme.colorScheme.primary),
+                            Icon(Icons.sync_problem_outlined,
+                                size: 18,
+                                color: theme.colorScheme.onErrorContainer),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                '$pending offline change${pending == 1 ? '' : 's'} waiting to sync',
+                                "$failed offline change${failed == 1 ? '' : 's'} couldn't be saved",
                                 style: theme.textTheme.bodySmall?.copyWith(
-                                    fontWeight: FontWeight.w600),
+                                    fontWeight: FontWeight.w600,
+                                    color: theme.colorScheme.onErrorContainer),
                               ),
                             ),
-                            ValueListenableBuilder<bool>(
-                              valueListenable:
-                                  OfflineQueueService.instance.isSyncing,
-                              builder: (context, syncing, _) {
-                                if (syncing) {
-                                  return const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                        strokeWidth: 2),
-                                  );
-                                }
-                                return TextButton(
-                                  onPressed: () async {
-                                    final synced = await OfflineQueueService
-                                        .instance
-                                        .flush();
-                                    if (synced > 0 && mounted) {
-                                      _fetchData(force: true);
-                                    }
-                                  },
-                                  child: const Text('Sync now'),
-                                );
-                              },
+                            TextButton(
+                              onPressed: _reviewFailedChanges,
+                              child: const Text('Review'),
                             ),
                           ],
                         ),
@@ -1070,7 +1162,7 @@ class _HomeScreenState extends State<HomeScreen>
                 SliverList(
                   delegate: SliverChildListDelegate(activityRows),
                 ),
-              const SliverToBoxAdapter(child: SizedBox(height: 96)),
+              const SliverToBoxAdapter(child: SizedBox(height: 116)),
             ],
           ),
         ),

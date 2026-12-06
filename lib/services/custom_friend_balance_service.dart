@@ -2,9 +2,31 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'logger_service.dart';
 
+/// Name-only friend balances that older versions kept only on this device.
+///
+/// Nothing writes here any more: new expenses and settlements with name-only
+/// friends are stored online, and [LocalFriendDataUpload] moves any data left
+/// here into the database. The readers stay so balances remain correct on a
+/// device that has not finished that upload yet (offline, for example).
 class CustomFriendBalanceService {
   static const String _balanceKeyPrefix = 'custom_friend_balance_';
   static const String _expensesKeyPrefix = 'custom_friend_expenses_';
+
+  /// Ids of name-only friends with data still stored on this device.
+  static Future<Set<String>> friendIdsWithLocalData() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return {
+        for (final k in prefs.getKeys())
+          if (k.startsWith(_expensesKeyPrefix))
+            k.substring(_expensesKeyPrefix.length)
+          else if (k.startsWith(_balanceKeyPrefix))
+            k.substring(_balanceKeyPrefix.length),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
 
   /// Get pairwise balance for an unlinked custom friend
   static Future<Map<String, double>> getBalance(String customFriendId) async {
@@ -25,9 +47,10 @@ class CustomFriendBalanceService {
     }
   }
 
-  /// Adjust balance: positive deltaAmount means friend owes you more (or you owe them less).
+  /// Used only to reverse a deleted local record.
+  /// Positive deltaAmount means friend owes you more (or you owe them less).
   /// Negative deltaAmount means you owe friend more (or they owe you less).
-  static Future<void> adjustBalance({
+  static Future<void> _adjustBalance({
     required String customFriendId,
     required double deltaAmount,
   }) async {
@@ -57,57 +80,6 @@ class CustomFriendBalanceService {
     }
   }
 
-  /// Record an expense participation for an unlinked custom friend
-  static Future<void> recordParticipation({
-    required int expenseId,
-    required String customFriendId,
-    required String description,
-    required double totalAmount,
-    required double friendShare,
-    required bool paidByYou,
-    required DateTime date,
-    String? payerId,
-    double? paidAmount,
-  }) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final key = '$_expensesKeyPrefix$customFriendId';
-      final existingRaw = prefs.getString(key);
-      List<dynamic> list = [];
-      if (existingRaw != null && existingRaw.isNotEmpty) {
-        list = jsonDecode(existingRaw) as List<dynamic>;
-      }
-
-      final double effectivePaidAmount = paidAmount ??
-          (paidByYou
-              ? 0.0
-              : (payerId != null && payerId == customFriendId
-                  ? totalAmount
-                  : 0.0));
-
-      list.insert(0, {
-        'expense_id': expenseId,
-        'description': description,
-        'total_amount': totalAmount,
-        'friend_share': friendShare,
-        'your_share': totalAmount - friendShare,
-        'paid_by_you': paidByYou,
-        'payer_id': payerId,
-        'paid_amount': effectivePaidAmount,
-        'date': date.toIso8601String(),
-      });
-
-      // Keep last 50 records
-      if (list.length > 50) {
-        list = list.sublist(0, 50);
-      }
-
-      await prefs.setString(key, jsonEncode(list));
-    } catch (e) {
-      LoggerService.warning('Failed to record custom friend expense: $e');
-    }
-  }
-
   /// Get recorded expenses for an unlinked custom friend
   static Future<List<Map<String, dynamic>>> getExpenses(
       String customFriendId) async {
@@ -122,54 +94,47 @@ class CustomFriendBalanceService {
     }
   }
 
-  /// Record a settle-up payment for an unlinked custom friend: adjusts the
-  /// local balance AND appends a history entry so the settlement is visible
-  /// in the friend's activity list (previously it silently adjusted numbers
-  /// with no record — "Settle up does nothing").
-  static Future<void> recordSettlement({
+  /// Removes a local custom-friend settlement by its [dateIso] and [amount],
+  /// reversing its balance impact.
+  static Future<bool> removeSettlement({
     required String customFriendId,
-    required String friendName,
+    required String dateIso,
     required double amount,
-    required bool youPaid,
-    String? note,
+    required bool paidByYou,
   }) async {
-    // Reducing the debt from either side moves the net the same way.
-    await adjustBalance(
-      customFriendId: customFriendId,
-      deltaAmount: youPaid ? amount : -amount,
-    );
-
     try {
       final prefs = await SharedPreferences.getInstance();
       final key = '$_expensesKeyPrefix$customFriendId';
-      final existingRaw = prefs.getString(key);
-      List<dynamic> list = [];
-      if (existingRaw != null && existingRaw.isNotEmpty) {
-        list = jsonDecode(existingRaw) as List<dynamic>;
+      final raw = prefs.getString(key);
+      if (raw == null || raw.isEmpty) return false;
+      final list = (jsonDecode(raw) as List<dynamic>)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+
+      bool removed = false;
+      final remaining = <Map<String, dynamic>>[];
+      for (final item in list) {
+        if (!removed &&
+            item['is_settlement'] == true &&
+            item['date']?.toString() == dateIso &&
+            ((item['total_amount'] as num?)?.toDouble() ?? 0.0) == amount) {
+          removed = true;
+          continue;
+        }
+        remaining.add(item);
       }
-      final now = DateTime.now();
-      list.insert(0, {
-        'expense_id': 0,
-        'description': (note != null && note.trim().isNotEmpty)
-            ? 'Settlement — ${note.trim()}'
-            : (youPaid
-                ? 'Settlement — you paid $friendName'
-                : 'Settlement — $friendName paid you'),
-        'total_amount': amount,
-        'friend_share': 0.0,
-        'your_share': 0.0,
-        'paid_by_you': youPaid,
-        'payer_id': youPaid ? 'you' : customFriendId,
-        'paid_amount': 0.0,
-        'is_settlement': true,
-        'date': now.toIso8601String(),
-      });
-      if (list.length > 50) {
-        list = list.sublist(0, 50);
+
+      if (removed) {
+        await prefs.setString(key, jsonEncode(remaining));
+        await _adjustBalance(
+          customFriendId: customFriendId,
+          deltaAmount: paidByYou ? -amount : amount,
+        );
       }
-      await prefs.setString(key, jsonEncode(list));
+      return removed;
     } catch (e) {
-      LoggerService.warning('Failed to record custom settlement: $e');
+      LoggerService.warning('Failed to remove custom settlement: $e');
+      return false;
     }
   }
 
@@ -215,7 +180,7 @@ class CustomFriendBalanceService {
         if (changed) {
           await prefs.setString(key, jsonEncode(remaining));
           if (reverseDelta.abs() > 0.001) {
-            await adjustBalance(
+            await _adjustBalance(
               customFriendId: customFriendId,
               deltaAmount: reverseDelta,
             );

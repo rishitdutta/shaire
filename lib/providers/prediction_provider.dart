@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import '../services/session_service.dart';
 import '../services/prediction_service.dart';
 import '../database/expense.dart';
 import '../services/logger_service.dart';
@@ -11,6 +14,24 @@ class PredictionProvider with ChangeNotifier {
   String _errorMessage = '';
   PredictionResponse? _predictions;
   DateTime? _lastFetchTime;
+
+  PredictionProvider() {
+    _sessionSub = SessionService.instance.userChanged.listen((_) {
+      _predictions = null;
+      _lastFetchTime = null;
+      _hasError = false;
+      _errorMessage = '';
+      notifyListeners();
+    });
+  }
+
+  StreamSubscription<String?>? _sessionSub;
+
+  @override
+  void dispose() {
+    _sessionSub?.cancel();
+    super.dispose();
+  }
 
   bool get needsRefresh {
     if (_lastFetchTime == null) return true;

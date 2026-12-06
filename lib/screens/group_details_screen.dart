@@ -9,13 +9,17 @@ import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../services/debt_simplification_service.dart';
 import '../widgets/debt_graph_view.dart';
+import '../widgets/paid_breakdown_pie_card.dart';
 import '../widgets/loading_spinner.dart';
 import '../theme/theme.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/notifications.dart' as app_notif;
+import '../services/expense_write_service.dart';
+import 'package:uuid/uuid.dart';
 import 'add_expense_screen.dart';
 import 'expense_details_screen.dart';
 import 'friend_details_screen.dart';
+import '../services/friendly_error.dart';
 
 class GroupDetailsScreen extends StatefulWidget {
   final int groupId;
@@ -33,12 +37,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
   final List<Map<String, dynamic>> _members = [];
   final List<Map<String, dynamic>> _activities = [];
   final Map<String, Map<String, double>> _memberBalances = {};
+  final Map<String, String> _memberBalanceCurrency = {};
+  final Map<String, double> _paidByMember = {};
   DebtSimplificationResult _debtSummary = const DebtSimplificationResult(
     pairwiseDebts: [],
     simplifiedDebts: [],
     netBalances: {},
   );
   bool _showSimplifiedDebts = true;
+  final Set<String> _selectedDebtMemberIds = {};
   bool _selectionMode = false;
   final Set<int> _selectedExpenseIds = {};
   late TabController _tabController;
@@ -101,6 +108,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         _memberBalances.clear();
         _memberBalances.addAll(
             Map<String, Map<String, double>>.from(details['memberBalances']));
+        _memberBalanceCurrency
+          ..clear()
+          ..addAll(Map<String, String>.from(
+              details['memberBalanceCurrency'] ?? const {}));
+        _paidByMember.clear();
+        if (details['paidByMember'] is Map) {
+          _paidByMember.addAll(
+              Map<String, double>.from(details['paidByMember'] as Map));
+        }
         _debtSummary = details['debtSummary'] as DebtSimplificationResult? ??
             const DebtSimplificationResult(
               pairwiseDebts: [],
@@ -271,7 +287,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         if (mounted) {
           setState(() => _loading = false);
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed to add members: $e')),
+            SnackBar(content: Text('Failed to add members: ${friendlyError(e)}')),
           );
         }
       }
@@ -457,7 +473,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         Provider.of<CurrencyProvider>(context, listen: false);
     final fromName = _memberName(edge.fromUserId);
     final toName = _memberName(edge.toUserId);
-    final formatted = currencyProvider.format(edge.amount);
+    final formatted = currencyProvider.formatIn(edge.amount, edge.currency);
 
     final confirm = await showDialog<bool>(
       context: context,
@@ -485,39 +501,37 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
     try {
       final now = DateTime.now().toIso8601String();
       final client = Supabase.instance.client;
-      final expRow = await client
-          .from('expenses')
-          .insert({
-            'description': 'Settlement — $fromName paid $toName',
-            'total_amount': edge.amount,
-            'currency': currencyProvider.currencyCode,
-            'date': now,
-            'created_by': _currentUserId ?? edge.fromUserId,
-            'group_id': widget.groupId,
-            'split_type': 'settlement',
-            'category_id': 7,
-            'created_at': now,
-            'updated_at': now,
-          })
-          .select('id')
-          .single();
-      final expId = expRow['id'] as int;
-      await client.from('expense_participants').insert([
-        {
-          'expense_id': expId,
-          'user_id': edge.fromUserId,
-          'share_amount': 0.0,
-          'paid_amount': edge.amount,
-          'settled': true,
+      // Expense + both participant rows in one transaction.
+      final expId = await ExpenseWriteService.save(
+        expense: {
+          'description': 'Settlement — $fromName paid $toName',
+          'total_amount': edge.amount,
+          // Settle in the currency the debt is in.
+          'currency': edge.currency.isNotEmpty
+              ? edge.currency
+              : currencyProvider.currencyCode,
+          'date': now,
+          'group_id': widget.groupId,
+          'split_type': 'exact',
+          'kind': 'settlement',
+          'category_id': 7,
         },
-        {
-          'expense_id': expId,
-          'user_id': edge.toUserId,
-          'share_amount': edge.amount,
-          'paid_amount': 0.0,
-          'settled': true,
-        },
-      ]);
+        participants: [
+          {
+            'user_id': edge.fromUserId,
+            'share_amount': 0.0,
+            'paid_amount': edge.amount,
+            'settled': true,
+          },
+          {
+            'user_id': edge.toUserId,
+            'share_amount': edge.amount,
+            'paid_amount': 0.0,
+            'settled': true,
+          },
+        ],
+        clientId: const Uuid().v4(),
+      );
       final actorName =
           app_notif.NotificationService.currentUserDisplayName(client);
       final otherId =
@@ -528,7 +542,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         relatedEntityId: expId,
         relatedEntityType: 'expense',
         contentBuilder: (_) =>
-            '$actorName settled ${currencyProvider.format(edge.amount)} in ${_groupName ?? 'group'}',
+            '$actorName settled ${currencyProvider.formatIn(edge.amount, edge.currency)} in ${_groupName ?? 'group'}',
       );
 
 
@@ -547,7 +561,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
       }
 
       HapticFeedback.mediumImpact();
-      HapticFeedback.mediumImpact();
       await _loadAll();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -565,7 +578,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppSemanticColors.negativeFill,
-          content: Text('Could not record settlement: $e'),
+          content: Text('Could not record settlement: ${friendlyError(e)}'),
         ),
       );
     }
@@ -620,7 +633,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         } catch (e) {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error updating group: $e')),
+            SnackBar(content: Text('Error updating group: ${friendlyError(e)}')),
           );
         } finally {
           if (mounted) setState(() => _loading = false);
@@ -667,7 +680,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         if (!mounted) return;
         setState(() => _loading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error leaving group: $e')),
+          SnackBar(content: Text('Error leaving group: ${friendlyError(e)}')),
         );
       }
     }
@@ -709,7 +722,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         if (!mounted) return;
         setState(() => _loading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error removing member: $e')),
+          SnackBar(content: Text('Error removing member: ${friendlyError(e)}')),
         );
       }
     }
@@ -758,10 +771,169 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         if (!mounted) return;
         setState(() => _loading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error deleting group: $e')),
+          SnackBar(content: Text('Error deleting group: ${friendlyError(e)}')),
         );
       }
     }
+  }
+
+  String _formatDateHeader(DateTime date) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    final d = DateTime(date.year, date.month, date.day);
+    if (d == today) return 'Today';
+    if (d == yesterday) return 'Yesterday';
+    return DateFormat('MMM d, yyyy').format(date);
+  }
+
+  Widget _buildGroupedGroupExpensesList(
+    BuildContext context,
+    CurrencyProvider currencyProvider,
+  ) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final List<Widget> children = [];
+    String? currentHeader;
+
+    for (final a in _activities) {
+      final ts = (a['when'] as DateTime).toLocal();
+      final header = _formatDateHeader(ts);
+      if (header != currentHeader) {
+        currentHeader = header;
+        children.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Text(
+              header,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.bold,
+                color: colorScheme.primary,
+              ),
+            ),
+          ),
+        );
+      }
+
+      final expense = a['expense'] as Expense?;
+      final isSettlement = expense?.isSettlement ?? false;
+      final rawAmt = a['amount'];
+      final amount = rawAmt is num
+          ? rawAmt.toDouble()
+          : (double.tryParse(rawAmt?.toString() ?? '') ?? 0.0);
+
+      children.add(
+        Card(
+          color: isSettlement
+              ? colorScheme.tertiaryContainer.withValues(alpha: 0.32)
+              : null,
+          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: ListTile(
+            onTap: expense == null
+                ? null
+                : () {
+                    if (_selectionMode) {
+                      setState(() {
+                        if (_selectedExpenseIds.contains(expense.id)) {
+                          _selectedExpenseIds.remove(expense.id);
+                        } else {
+                          _selectedExpenseIds.add(expense.id);
+                        }
+                      });
+                      return;
+                    }
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ExpenseDetailsScreen(expense: expense),
+                      ),
+                    ).then((_) => _loadAll());
+                  },
+            onLongPress: expense == null
+                ? null
+                : () {
+                    HapticFeedback.lightImpact();
+                    if (_selectionMode) {
+                      setState(() {
+                        if (_selectedExpenseIds.contains(expense.id)) {
+                          _selectedExpenseIds.remove(expense.id);
+                        } else {
+                          _selectedExpenseIds.add(expense.id);
+                        }
+                      });
+                    } else {
+                      _showExpenseContextMenu(expense);
+                    }
+                  },
+            leading: (_selectionMode && expense != null)
+                ? Checkbox(
+                    value: _selectedExpenseIds.contains(expense.id),
+                    onChanged: (val) {
+                      setState(() {
+                        if (val == true) {
+                          _selectedExpenseIds.add(expense.id);
+                        } else {
+                          _selectedExpenseIds.remove(expense.id);
+                        }
+                      });
+                    },
+                  )
+                : CircleAvatar(
+                    backgroundColor: isSettlement
+                        ? colorScheme.tertiary.withValues(alpha: 0.16)
+                        : colorScheme.primaryContainer,
+                    child: Icon(
+                      isSettlement ? Icons.handshake : Icons.receipt_long,
+                      color: isSettlement
+                          ? colorScheme.tertiary
+                          : colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+            title: Row(
+              children: [
+                Text(
+                  currencyProvider.formatIn(amount, expense?.currency),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '• ${a['actor']}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.normal,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(a['desc']),
+                const SizedBox(height: 2),
+                Text(
+                  DateFormat('h:mm a').format(ts),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            isThreeLine: true,
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.only(bottom: 24),
+      children: children,
+    );
   }
 
   @override
@@ -804,9 +976,39 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
       );
     }
 
+    final bool isSubsetFiltered = _selectedDebtMemberIds.length >= 2;
+    final bool isSingleMemberFiltered = _selectedDebtMemberIds.length == 1;
+
+    final DebtSimplificationResult effectiveDebtSummary;
+    final List<Map<String, dynamic>> graphMembers;
+    if (isSubsetFiltered) {
+      effectiveDebtSummary = DebtSimplificationService.simplifyForMembers(
+        pairwiseDebts: _debtSummary.pairwiseDebts,
+        memberIds: _selectedDebtMemberIds,
+      );
+      graphMembers = _members
+          .where((m) => _selectedDebtMemberIds.contains(m['user_id']))
+          .toList();
+    } else if (isSingleMemberFiltered) {
+      final onlyId = _selectedDebtMemberIds.first;
+      effectiveDebtSummary = DebtSimplificationResult(
+        pairwiseDebts: _debtSummary.pairwiseDebts
+            .where((e) => e.fromUserId == onlyId || e.toUserId == onlyId)
+            .toList(),
+        simplifiedDebts: _debtSummary.simplifiedDebts
+            .where((e) => e.fromUserId == onlyId || e.toUserId == onlyId)
+            .toList(),
+        netBalances: _debtSummary.netBalances,
+      );
+      graphMembers = _members;
+    } else {
+      effectiveDebtSummary = _debtSummary;
+      graphMembers = _members;
+    }
+
     final activeEdges = _showSimplifiedDebts
-        ? _debtSummary.simplifiedDebts
-        : _debtSummary.pairwiseDebts;
+        ? effectiveDebtSummary.simplifiedDebts
+        : effectiveDebtSummary.pairwiseDebts;
 
     return PopScope(
       canPop: !_selectionMode,
@@ -917,7 +1119,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         bottom: TabBar(
           controller: _tabController,
           indicatorColor: onPrimaryColor,
-          dividerColor: onPrimaryColor,
+          dividerColor: Colors.transparent,
           labelColor: onPrimaryColor,
           unselectedLabelColor: onPrimaryColor.withAlpha((0.7 * 255).round()),
           tabs: const [
@@ -931,29 +1133,33 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           hasMultipleMembers
-              ? Padding(
+              // Invite / add actions only make sense on the Members tab.
+              ? AnimatedBuilder(
+                  animation: _tabController,
+                  builder: (context, child) => _tabController.index == 0
+                      ? child!
+                      : const SizedBox.shrink(),
+                  child: Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   child: Row(
                     children: [
-                      ElevatedButton.icon(
-                        onPressed: _copyInvite,
-                        icon: const Icon(Icons.copy, size: 18),
-                        label: const Text('Copy Invite Code'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: primaryColor,
-                          foregroundColor: onPrimaryColor,
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _addMembersDialog,
+                          icon: const Icon(Icons.person_add_outlined, size: 18),
+                          label: const Text('Add members'),
                         ),
                       ),
                       const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: _addMembersDialog,
-                        icon: const Icon(Icons.person_add_outlined, size: 18),
-                        label: const Text('Add'),
+                      IconButton.outlined(
+                        onPressed: _copyInvite,
+                        tooltip: 'Copy invite code',
+                        icon: const Icon(Icons.copy, size: 18),
                       ),
                     ],
                   ),
-                )
+                ))
               : Card(
                   margin: const EdgeInsets.all(16),
                   child: Padding(
@@ -1048,6 +1254,9 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                             final double youAreOwed = isCurrentUser
                                 ? 0.0
                                 : (balances['youAreOwed'] ?? 0.0);
+                            final memberCurrency =
+                                _memberBalanceCurrency[memberId] ??
+                                    currencyProvider.currencyCode;
 
                             return Card(
                               margin: const EdgeInsets.symmetric(
@@ -1140,7 +1349,16 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      Text('@${m['username'] ?? ''}'),
+                                      Text(
+                                        (m['is_custom'] == true ||
+                                                m['username'] == null ||
+                                                m['username']
+                                                    .toString()
+                                                    .trim()
+                                                    .isEmpty)
+                                            ? 'custom_friend'
+                                            : '@${m['username']}',
+                                      ),
                                       if (!isCurrentUser) ...[
                                         const SizedBox(height: 4),
                                         Wrap(
@@ -1160,7 +1378,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                                         .withValues(
                                                             alpha: 0.12),
                                                 label: Text(
-                                                  'You owe: ${currencyProvider.format(youOwe)}',
+                                                  'You owe: ${currencyProvider.formatIn(youOwe, memberCurrency)}',
                                                   style: TextStyle(
                                                     color: AppSemanticColors
                                                         .negative(context),
@@ -1182,7 +1400,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                                         .withValues(
                                                             alpha: 0.12),
                                                 label: Text(
-                                                  'Owes you: ${currencyProvider.format(youAreOwed)}',
+                                                  'Owes you: ${currencyProvider.formatIn(youAreOwed, memberCurrency)}',
                                                   style: TextStyle(
                                                     color: AppSemanticColors
                                                         .positive(context),
@@ -1281,130 +1499,9 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                             ),
                           ],
                         )
-                      : ListView.builder(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          itemCount: _activities.length,
-                          itemBuilder: (ctx, i) {
-                            final a = _activities[i];
-                            final ts = a['when'] as DateTime;
-                            final expense = a['expense'] as Expense?;
-                            final rawAmt = a['amount'];
-                            final amount = rawAmt is num ? rawAmt.toDouble() : (double.tryParse(rawAmt?.toString() ?? '') ?? 0.0);
-                            return Card(
-                              margin: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 4,
-                              ),
-                              child: ListTile(
-                                onTap: expense == null
-                                    ? null
-                                    : () {
-                                        if (_selectionMode) {
-                                          setState(() {
-                                            if (_selectedExpenseIds
-                                                .contains(expense.id)) {
-                                              _selectedExpenseIds
-                                                  .remove(expense.id);
-                                            } else {
-                                              _selectedExpenseIds
-                                                  .add(expense.id);
-                                            }
-                                          });
-                                          return;
-                                        }
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) =>
-                                                ExpenseDetailsScreen(
-                                                    expense: expense),
-                                          ),
-                                        ).then((_) => _loadAll());
-                                      },
-                                onLongPress: expense == null
-                                    ? null
-                                    : () {
-                                        HapticFeedback.lightImpact();
-                                        if (_selectionMode) {
-                                          setState(() {
-                                            if (_selectedExpenseIds
-                                                .contains(expense.id)) {
-                                              _selectedExpenseIds
-                                                  .remove(expense.id);
-                                            } else {
-                                              _selectedExpenseIds
-                                                  .add(expense.id);
-                                            }
-                                          });
-                                        } else {
-                                          _showExpenseContextMenu(expense);
-                                        }
-                                      },
-                                leading: (_selectionMode && expense != null)
-                                    ? Checkbox(
-                                        value: _selectedExpenseIds
-                                            .contains(expense.id),
-                                        onChanged: (val) {
-                                          setState(() {
-                                            if (val == true) {
-                                              _selectedExpenseIds
-                                                  .add(expense.id);
-                                            } else {
-                                              _selectedExpenseIds
-                                                  .remove(expense.id);
-                                            }
-                                          });
-                                        },
-                                      )
-                                    : CircleAvatar(
-                                  backgroundColor: colorScheme.primaryContainer,
-                                  child: Icon(
-                                    expense?.splitType == 'settlement'
-                                        ? Icons.handshake
-                                        : Icons.receipt_long,
-                                    color: colorScheme.onPrimaryContainer,
-                                  ),
-                                ),
-                                title: Row(
-                                  children: [
-                                    Text(
-                                      currencyProvider.format(amount),
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        '• ${a['actor']}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: colorScheme.onSurfaceVariant,
-                                          fontWeight: FontWeight.normal,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                subtitle: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(a['desc']),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      DateFormat('MMM d, yyyy').format(ts),
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: colorScheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                isThreeLine: true,
-                              ),
-                            );
-                          },
+                      : _buildGroupedGroupExpensesList(
+                          context,
+                          currencyProvider,
                         ),
                 ),
 
@@ -1420,82 +1517,189 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                           ButtonSegment<bool>(
                             value: true,
                             label: Text('Simplified'),
-                            icon: Icon(Icons.auto_fix_high, size: 18),
                           ),
                           ButtonSegment<bool>(
                             value: false,
-                            label: Text('All Debts'),
-                            icon: Icon(Icons.compare_arrows, size: 18),
+                            label: Text('All debts'),
                           ),
                         ],
                         selected: {_showSimplifiedDebts},
+                        showSelectedIcon: false,
                         onSelectionChanged: (sel) {
                           setState(() => _showSimplifiedDebts = sel.first);
                         },
                       ),
-                      const SizedBox(height: 12),
-                      if (_showSimplifiedDebts &&
-                          _debtSummary.transactionsSaved > 0)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: AppSemanticColors.positive(context)
-                                .withValues(alpha: 0.10),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: AppSemanticColors.positive(context)
-                                  .withValues(alpha: 0.35),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _showSimplifiedDebts
+                                  ? 'Payments to settle (${activeEdges.length})'
+                                  : 'All debts (${activeEdges.length})',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.compress,
-                                size: 20,
-                                color: AppSemanticColors.positive(context),
+                          if (_members.length >= 3)
+                            IconButton(
+                              tooltip: 'Filter members',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: _showDebtMemberFilter,
+                              icon: Badge(
+                                isLabelVisible:
+                                    _selectedDebtMemberIds.isNotEmpty,
+                                smallSize: 8,
+                                child: const Icon(Icons.filter_list),
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Simplified from ${_debtSummary.pairwiseDebts.length} to ${_debtSummary.simplifiedDebts.length} payments (saves ${_debtSummary.transactionsSaved}).',
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: colorScheme.onSurface,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ],
+                            ),
+                        ],
+                      ),
+                      if (isSingleMemberFiltered)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            'Select at least 2 members to compare debts between them.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(Icons.hub_outlined,
-                                      size: 20, color: colorScheme.primary),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'Debt Graph',
-                                    style:
-                                        theme.textTheme.titleMedium?.copyWith(
-                                      fontWeight: FontWeight.bold,
-                                    ),
+                      const SizedBox(height: 8),
+                      if (activeEdges.isEmpty)
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              children: [
+                                Icon(
+                                  Icons.check_circle_outline,
+                                  size: 44,
+                                  color: AppSemanticColors.positive(context),
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  isSubsetFiltered
+                                      ? 'No debts between selected members!'
+                                      : 'Everyone is settled up!',
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      else
+                        for (int idx = 0; idx < activeEdges.length; idx++)
+                          Builder(builder: (context) {
+                            final edge = activeEdges[idx];
+                            final isMyDebt = edge.fromUserId == _currentUserId;
+                            final isOwedToMe = edge.toUserId == _currentUserId;
+                            // Colour only means something when it is about
+                            // you: red = you pay, green = you receive.
+                            // Everyone else's debts stay neutral.
+                            final accent = isMyDebt
+                                ? AppSemanticColors.negative(context)
+                                : isOwedToMe
+                                    ? AppSemanticColors.positive(context)
+                                    : colorScheme.onSurface;
+                            final fromName = _memberName(edge.fromUserId);
+                            final verb = isMyDebt ? 'pay' : 'pays';
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                                child: Row(
+                                  children: [
+                                    CircleAvatar(
+                                      radius: 18,
+                                      backgroundColor: accent.withValues(
+                                          alpha: (isMyDebt || isOwedToMe)
+                                              ? 0.16
+                                              : 0.08),
+                                      child: Icon(
+                                        isMyDebt
+                                            ? Icons.north_east
+                                            : isOwedToMe
+                                                ? Icons.south_west
+                                                : Icons.sync_alt,
+                                        size: 18,
+                                        color: accent,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '$fromName $verb ${_memberName(edge.toUserId)}',
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.bodyMedium
+                                                ?.copyWith(
+                                                    fontWeight:
+                                                        FontWeight.w500),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            currencyProvider.formatIn(
+                                                edge.amount, edge.currency),
+                                            style: theme.textTheme.titleMedium
+                                                ?.copyWith(
+                                              fontWeight: FontWeight.bold,
+                                              color: accent,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (isMyDebt || isOwedToMe)
+                                      _debtActions(
+                                          edge, isOwedToMe, currencyProvider),
+                                  ],
+                                ),
                               ),
-                              const SizedBox(height: 8),
+                            );
+                          }),
+                      const SizedBox(height: 16),
+                      const SizedBox(height: 16),
+                      Card(
+                        child: Theme(
+                          data: theme.copyWith(dividerColor: Colors.transparent),
+                          child: ExpansionTile(
+                            tilePadding:
+                                const EdgeInsets.symmetric(horizontal: 16),
+                            childrenPadding:
+                                const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                            leading: Icon(Icons.hub_outlined,
+                                size: 20, color: colorScheme.primary),
+                            title: Text(
+                              isSubsetFiltered
+                                  ? 'Debt graph (${graphMembers.length} selected)'
+                                  : 'Debt graph',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            children: [
+                              // The graph shows one currency (the group's
+                              // headline one); the list above shows all.
                               DebtGraphView(
-                                members: _members,
-                                edges: activeEdges,
-                                netBalances: _debtSummary.netBalances,
+                                members: graphMembers,
+                                edges: activeEdges
+                                    .where((e) =>
+                                        e.currency ==
+                                        effectiveDebtSummary.primaryCurrency)
+                                    .toList(),
+                                netBalances: effectiveDebtSummary.netBalances,
                                 currentUserId: _currentUserId,
-                                formatAmount: currencyProvider.format,
+                                formatAmount: (v) => currencyProvider.formatIn(
+                                    v, effectiveDebtSummary.primaryCurrency),
                                 onEdgeTap: (edge) {
                                   if (edge.fromUserId == _currentUserId ||
                                       edge.toUserId == _currentUserId) {
@@ -1515,140 +1719,69 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                         ),
                       ),
                       const SizedBox(height: 16),
-                      Text(
-                        _showSimplifiedDebts
-                            ? 'Suggested Settlements'
-                            : 'Pairwise Balances',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
+                      Builder(
+                        builder: (context) {
+                          final statsCurrency =
+                              _debtSummary.primaryCurrency.isNotEmpty
+                                  ? _debtSummary.primaryCurrency
+                                  : currencyProvider.currencyCode;
+                          // One currency only, matching paidByMember.
+                          final nonSettlementActivities = _activities
+                              .where((a) =>
+                                  !((a['expense'] as Expense?)?.isSettlement ??
+                                      false))
+                              .where((a) =>
+                                  ((a['expense'] as Expense?)?.currency ??
+                                      statsCurrency) ==
+                                  statsCurrency)
+                              .toList();
+                          final totalGroupAmount =
+                              nonSettlementActivities.fold<double>(
+                            0.0,
+                            (sum, a) =>
+                                sum +
+                                ((a['amount'] as num?)?.toDouble() ?? 0.0),
+                          );
+                          const palette = [
+                            Color(0xFF2E7D32),
+                            Color(0xFF1565C0),
+                            Color(0xFF6A1B9A),
+                            Color(0xFFEF6C00),
+                            Color(0xFF00838F),
+                            Color(0xFFC62828),
+                          ];
+                          final slices = <PaidSlice>[];
+                          int colorIdx = 0;
+                          for (final m in _members) {
+                            final mid = m['user_id']?.toString() ?? '';
+                            final paid = _paidByMember[mid] ?? 0.0;
+                            if (paid <= 0.01) continue;
+                            final isMe = mid == _currentUserId;
+                            final label = isMe
+                                ? 'You'
+                                : ((m['full_name'] as String?)?.isNotEmpty ==
+                                        true
+                                    ? m['full_name'].toString()
+                                    : (m['username']?.toString() ?? 'Member'));
+                            slices.add(PaidSlice(
+                              label: label,
+                              amount: paid,
+                              color: palette[colorIdx % palette.length],
+                            ));
+                            colorIdx++;
+                          }
+
+                          return PaidBreakdownPieCard(
+                            title: 'Group Statistics',
+                            totalExpensesCount: nonSettlementActivities.length,
+                            totalAmount: totalGroupAmount,
+                            slices: slices,
+                            formatAmount: (v) =>
+                                currencyProvider.formatIn(v, statsCurrency),
+                          );
+                        },
                       ),
-                      const SizedBox(height: 8),
-                      if (activeEdges.isEmpty)
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  Icons.check_circle_outline,
-                                  size: 44,
-                                  color: AppSemanticColors.positive(context),
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  'Everyone is settled up!',
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      else
-                        for (final edge in activeEdges)
-                          Card(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            child: ListTile(
-                              leading: CircleAvatar(
-                                backgroundColor:
-                                    edge.fromUserId == _currentUserId
-                                        ? AppSemanticColors.negative(context)
-                                            .withValues(alpha: 0.14)
-                                        : edge.toUserId == _currentUserId
-                                            ? AppSemanticColors.positive(
-                                                    context)
-                                                .withValues(alpha: 0.14)
-                                            : colorScheme.primaryContainer,
-                                child: Icon(
-                                  Icons.arrow_forward,
-                                  color: edge.fromUserId == _currentUserId
-                                      ? AppSemanticColors.negative(context)
-                                      : edge.toUserId == _currentUserId
-                                          ? AppSemanticColors.positive(context)
-                                          : colorScheme.onPrimaryContainer,
-                                ),
-                              ),
-                              title: Text(
-                                '${_memberName(edge.fromUserId)} owes ${_memberName(edge.toUserId)}',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: Text(
-                                currencyProvider.format(edge.amount),
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: edge.fromUserId == _currentUserId
-                                      ? AppSemanticColors.negative(context)
-                                      : edge.toUserId == _currentUserId
-                                          ? AppSemanticColors.positive(context)
-                                          : colorScheme.primary,
-                                ),
-                              ),
-                              trailing: (edge.fromUserId == _currentUserId ||
-                                      edge.toUserId == _currentUserId)
-                                  ? Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (edge.toUserId == _currentUserId)
-                                          IconButton(
-                                            icon: const Icon(
-                                                Icons
-                                                    .notifications_active_outlined,
-                                                size: 20),
-                                            tooltip: 'Send reminder',
-                                            onPressed: () async {
-                                              final res = await app_notif
-                                                      .NotificationService()
-                                                  .sendSettlementReminder(
-                                                toUserId: edge.fromUserId,
-                                                amountOwed: edge.amount,
-                                                formattedAmount:
-                                                    currencyProvider
-                                                        .format(edge.amount),
-                                              );
-                                              if (!context.mounted) return;
-                                              if (res.sent) {
-                                                HapticFeedback.mediumImpact();
-                                                ScaffoldMessenger.of(context)
-                                                    .showSnackBar(
-                                                  SnackBar(
-                                                    content: Text(
-                                                        'Reminder sent to ${_memberName(edge.fromUserId)}'),
-                                                  ),
-                                                );
-                                              } else if (res
-                                                      .cooldownRemaining !=
-                                                  null) {
-                                                final hrs = res
-                                                    .cooldownRemaining!.inHours;
-                                                final mins = res
-                                                    .cooldownRemaining!.inMinutes
-                                                    .remainder(60);
-                                                final waitText = hrs > 0
-                                                    ? '${hrs}h ${mins}m'
-                                                    : '${mins}m';
-                                                ScaffoldMessenger.of(context)
-                                                    .showSnackBar(
-                                                  SnackBar(
-                                                    content: Text(
-                                                        'Already reminded today — retry in $waitText'),
-                                                  ),
-                                                );
-                                              }
-                                            },
-                                          ),
-                                        FilledButton.tonal(
-                                          onPressed: () =>
-                                              _settleDebtEdge(edge),
-                                          child: const Text('Settle'),
-                                        ),
-                                      ],
-                                    )
-                                  : null,
-                            ),
-                          ),
+                      const SizedBox(height: 16),
                     ],
                   ),
                 ),
@@ -1667,5 +1800,137 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
           : null,
     ),
     );
+  }
+
+  Future<void> _showDebtMemberFilter() {
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text('Show debts between',
+                            style: Theme.of(ctx).textTheme.titleMedium),
+                      ),
+                      TextButton(
+                        onPressed: _selectedDebtMemberIds.isEmpty
+                            ? null
+                            : () {
+                                setState(() => _selectedDebtMemberIds.clear());
+                                setSheet(() {});
+                              },
+                        child: const Text('Clear'),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final m in _members)
+                        CheckboxListTile(
+                          dense: true,
+                          controlAffinity: ListTileControlAffinity.trailing,
+                          title: Text(_memberName(m['user_id'] as String)),
+                          value: _selectedDebtMemberIds
+                              .contains(m['user_id'] as String),
+                          onChanged: (v) {
+                            final uid = m['user_id'] as String;
+                            setState(() {
+                              if (v == true) {
+                                _selectedDebtMemberIds.add(uid);
+                              } else {
+                                _selectedDebtMemberIds.remove(uid);
+                              }
+                            });
+                            setSheet(() {});
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _debtActions(DebtEdge edge, bool isOwedToMe, CurrencyProvider currencyProvider) {
+    return Builder(builder: (context) {
+
+                                    return Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (isOwedToMe)
+                                            IconButton(
+                                              icon: const Icon(
+                                                  Icons
+                                                      .notifications_active_outlined,
+                                                  size: 20),
+                                              tooltip: 'Send reminder',
+                                              onPressed: () async {
+                                                final res = await app_notif
+                                                        .NotificationService()
+                                                    .sendSettlementReminder(
+                                                  toUserId: edge.fromUserId,
+                                                  amountOwed: edge.amount,
+                                                  formattedAmount:
+                                                      currencyProvider.formatIn(
+                                                          edge.amount,
+                                                          edge.currency),
+                                                );
+                                                if (!context.mounted) return;
+                                                if (res.sent) {
+                                                  HapticFeedback.mediumImpact();
+                                                  ScaffoldMessenger.of(context)
+                                                      .showSnackBar(
+                                                    SnackBar(
+                                                      content: Text(
+                                                          'Reminder sent to ${_memberName(edge.fromUserId)}'),
+                                                    ),
+                                                  );
+                                                } else if (res
+                                                        .cooldownRemaining !=
+                                                    null) {
+                                                  final hrs = res
+                                                      .cooldownRemaining!
+                                                      .inHours;
+                                                  final mins = res
+                                                      .cooldownRemaining!
+                                                      .inMinutes
+                                                      .remainder(60);
+                                                  final waitText = hrs > 0
+                                                      ? '${hrs}h ${mins}m'
+                                                      : '${mins}m';
+                                                  ScaffoldMessenger.of(context)
+                                                      .showSnackBar(
+                                                    SnackBar(
+                                                      content: Text(
+                                                          'Already reminded today — retry in $waitText'),
+                                                    ),
+                                                  );
+                                                }
+                                              },
+                                            ),
+                                          FilledButton.tonal(
+                                            onPressed: () =>
+                                                _settleDebtEdge(edge),
+                                            child: const Text('Settle'),
+                                          ),
+                                        ],
+                                      );
+    });
   }
 }

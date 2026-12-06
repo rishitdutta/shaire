@@ -3,11 +3,20 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/notifications.dart' as app_notif;
+import '../database/expense.dart';
 import '../database/payment.dart';
+import '../providers/currency_provider.dart';
+import '../services/balance_service.dart';
 import '../services/data_cache.dart';
+import '../services/money.dart';
+import '../services/local_friend_data_upload.dart';
 import '../services/logger_service.dart';
 import '../services/realtime_service.dart';
+import '../services/session_service.dart';
+import '../services/supabase_batch.dart';
 import '../services/custom_friend_balance_service.dart';
+import '../services/num_parse.dart';
+import '../services/friendly_error.dart';
 
 class FriendProvider with ChangeNotifier {
   final SupabaseClient _supabase = Supabase.instance.client;
@@ -16,6 +25,8 @@ class FriendProvider with ChangeNotifier {
   List<Map<String, dynamic>> _pendingReceived = [];
   List<Map<String, dynamic>> _pendingSent = [];
   final Map<String, Map<String, double>> _friendBalances = {};
+  final Map<String, Map<String, double>> _friendNets = {};
+  final Map<String, String> _friendBalanceCurrency = {};
   bool _isLoading = false;
   bool _hasFetched = false;
   String? _error;
@@ -23,87 +34,33 @@ class FriendProvider with ChangeNotifier {
   List<Map<String, dynamic>> get friends => _friends;
   List<Map<String, dynamic>> get pendingReceived => _pendingReceived;
   List<Map<String, dynamic>> get pendingSent => _pendingSent;
+  /// `{youOwe, youAreOwed}` per friend, in [friendBalanceCurrency] for that
+  /// friend. Balances in other currencies are in [friendNets].
   Map<String, Map<String, double>> get friendBalances => _friendBalances;
+
+  /// Every currency's net balance per friend (positive: they owe you).
+  Map<String, Map<String, double>> get friendNets => _friendNets;
+
+  /// The currency [friendBalances] is expressed in for [friendId].
+  String friendBalanceCurrency(String friendId) =>
+      _friendBalanceCurrency[friendId] ?? CurrencyProvider.homeCode;
+
+  void _setFriendNets(String friendId, Map<String, double> nets) {
+    final clean = CurrencyBalances.cleaned(nets);
+    final primary = CurrencyBalances.primary(clean, CurrencyProvider.homeCode);
+    _friendNets[friendId] = clean;
+    _friendBalanceCurrency[friendId] = primary;
+    _friendBalances[friendId] = CurrencyBalances.owePair(clean[primary] ?? 0.0);
+  }
   bool get isLoading => _isLoading || !_hasFetched;
   String? get error => _error;
 
   String? get currentUserId => _supabase.auth.currentUser?.id;
 
-  static double _toDouble(dynamic value) {
-    if (value == null) return 0.0;
-    if (value is num) return value.toDouble();
-    return double.tryParse(value.toString()) ?? 0.0;
-  }
 
 
 
 
-
-  Future<Map<String, double>> getFriendBalance(String friendId) async {
-    if (currentUserId == null) return {'youOwe': 0.0, 'youAreOwed': 0.0};
-
-    try {
-      final expensesRes = await _supabase.rpc(
-        'get_shared_expenses',
-        params: {
-          'p_current_user_id': currentUserId,
-          'p_friend_id': friendId,
-        },
-      );
-
-      final paymentsRes = await PaymentService()
-          .fetchPaymentsBetweenUsers(currentUserId!, friendId);
-
-      double expensesYouOwe = 0.0;
-      double expensesYouAreOwed = 0.0;
-
-      for (final e in expensesRes) {
-        final amount = _toDouble(e['total_amount']);
-        final yourShare = _toDouble(e['your_share']);
-        final friendShare = e['friend_share'] != null
-            ? _toDouble(e['friend_share'])
-            : (amount > yourShare ? amount - yourShare : 0.0);
-        final youPaid = _toDouble(e['you_paid']);
-        final friendPaid = _toDouble(e['friend_paid']);
-
-        if (youPaid > 0 && friendShare > 0) {
-          final coverage =
-              amount > 0 ? (youPaid / amount).clamp(0.0, 1.0) : 1.0;
-          expensesYouAreOwed += friendShare * coverage;
-        }
-        if (friendPaid > 0 && yourShare > 0) {
-          final coverage =
-              amount > 0 ? (friendPaid / amount).clamp(0.0, 1.0) : 1.0;
-          expensesYouOwe += yourShare * coverage;
-        }
-      }
-
-      double paidToFriend = 0.0;
-      double receivedFromFriend = 0.0;
-      for (final p in paymentsRes) {
-        final amt = p['amount'] is num ? (p['amount'] as num).toDouble() : (double.tryParse(p['amount'].toString()) ?? 0.0);
-        if (p['from_user_id'] == currentUserId) {
-          paidToFriend += amt;
-        } else {
-          receivedFromFriend += amt;
-        }
-      }
-
-      final net = (expensesYouAreOwed - expensesYouOwe) +
-          (paidToFriend - receivedFromFriend);
-      final bal = {
-        'youOwe': net < 0 ? net.abs() : 0.0,
-        'youAreOwed': net > 0 ? net : 0.0,
-      };
-      _friendBalances[friendId] = bal;
-      return bal;
-    } catch (e) {
-      LoggerService.error('Error getting friend balance', e);
-      final fallback = {'youOwe': 0.0, 'youAreOwed': 0.0};
-      _friendBalances[friendId] = fallback;
-      return fallback;
-    }
-  }
 
   static const String _cacheKey = 'friends_and_requests';
 
@@ -114,7 +71,7 @@ class FriendProvider with ChangeNotifier {
       ttl: const Duration(seconds: 45),
       force: force,
       fetch: _fetchFriendsAndRequestsFromNetwork,
-    );
+    ).catchError((Object _) => false);
   }
 
   Future<void> _fetchFriendsAndRequestsFromNetwork() async {
@@ -189,41 +146,20 @@ class FriendProvider with ChangeNotifier {
 
       _friends = [...standardFriends, ...customFriends];
 
-      // --- Batch Pre-fetch Balances (1 RPC instead of N+1 queries) ---
-      if (friendIds.isNotEmpty) {
-        bool batchLoaded = false;
-        try {
-          final rpcRows = await _supabase.rpc('get_all_friend_balances');
-          if (rpcRows is List) {
-            for (final id in friendIds) {
-              _friendBalances[id] = {'youOwe': 0.0, 'youAreOwed': 0.0};
-            }
-            for (final row in rpcRows) {
-              final map = Map<String, dynamic>.from(row as Map);
-              final fid = map['friend_id']?.toString();
-              if (fid == null) continue;
-              final net = _toDouble(map['net_balance']);
-              _friendBalances[fid] = {
-                'youOwe': net < -0.01 ? -net : 0.0,
-                'youAreOwed': net > 0.01 ? net : 0.0,
-              };
-            }
-            batchLoaded = true;
-          }
-        } on PostgrestException catch (e) {
-          if (!e.message.contains('get_all_friend_balances')) {
-            LoggerService.warning('get_all_friend_balances RPC: ${e.message}');
-          }
-        } catch (e) {
-          LoggerService.warning('get_all_friend_balances fallback: $e');
-        }
-        if (!batchLoaded) {
-          await Future.wait(friendIds.map((id) => getFriendBalance(id)));
-        }
+      // --- Balances: one shared per-currency calculation (BalanceService)
+      // so this list, the friend screen and the home totals always agree.
+      // If balances fail to load, keep the last known ones rather than
+      // failing the whole list.
+      Map<String, Map<String, double>> nets;
+      try {
+        nets = await BalanceService.instance.fetch(force: true);
+      } catch (e) {
+        LoggerService.warning('Balances not refreshed: $e');
+        nets = BalanceService.instance.nets;
       }
-      for (final c in customFriends) {
-        _friendBalances[c['id']] =
-            await CustomFriendBalanceService.getBalance(c['id'].toString());
+      for (final f in _friends) {
+        final id = f['id'].toString();
+        _setFriendNets(id, nets[id] ?? const {});
       }
 
       // --- Fetch Pending Received Requests ---
@@ -259,10 +195,11 @@ class FriendProvider with ChangeNotifier {
       notifyListeners();
     } catch (e) {
       LoggerService.error("Error fetching friends/requests", e);
-      _error = "Failed to load friends data: ${e.toString()}";
+      _error = friendlyError(e, fallback: "Couldn't load your friends. Please try again.");
       _hasFetched = true;
       _isLoading = false;
       notifyListeners();
+      rethrow; // Not marked fresh, so the next visit retries.
     }
   }
 
@@ -452,12 +389,40 @@ class FriendProvider with ChangeNotifier {
   Future<void> cancelFriendRequest(int friendshipId) async {
     if (currentUserId == null) throw Exception("Not logged in");
     try {
-      await _supabase
+      String? targetUserId;
+      try {
+        final existing = await _supabase
+            .from('friendships')
+            .select('user_id_2')
+            .eq('id', friendshipId)
+            .maybeSingle();
+        targetUserId = existing?['user_id_2']?.toString();
+      } catch (_) {}
+
+      final deleted = await _supabase
           .from('friendships')
           .delete()
           .eq('id', friendshipId)
-          .eq('user_id_1', currentUserId!);
+          .eq('user_id_1', currentUserId!)
+          .select('id');
+
+      if (deleted.isEmpty) {
+        throw Exception(
+            'Could not cancel invite (0 rows deleted; check DELETE RLS policy on friendships).');
+      }
+
+      if (targetUserId != null && targetUserId.isNotEmpty) {
+        try {
+          await _supabase
+              .from('custom_friends')
+              .update({'linked_user_id': null})
+              .eq('user_id', currentUserId!)
+              .eq('linked_user_id', targetUserId);
+        } catch (_) {}
+      }
+
       _pendingSent.removeWhere((r) => r['friendship_id'] == friendshipId);
+      DataCache.instance.invalidate(_cacheKey);
       notifyListeners();
       await fetchFriendsAndRequests(force: true);
     } catch (e, st) {
@@ -512,105 +477,48 @@ class FriendProvider with ChangeNotifier {
     if (userId == null) return;
 
     try {
-      final localRecords =
-          await CustomFriendBalanceService.getExpenses(customFriendId);
-
-      for (final rec in localRecords) {
-        final isSettlement = rec['is_settlement'] == true;
-        final expId = (rec['expense_id'] as num?)?.toInt() ?? 0;
-        final totalAmount = _toDouble(rec['total_amount']);
-        final friendShare = _toDouble(rec['friend_share']);
-        final yourShare = _toDouble(rec['your_share']);
-        final paidByYou = rec['paid_by_you'] == true;
-        final desc = (rec['description'] ?? 'Expense').toString();
-        final dateStr =
-            (rec['date'] ?? DateTime.now().toIso8601String()).toString();
-
-        if (isSettlement && totalAmount > 0) {
-          try {
-            final fromId = paidByYou ? userId : targetUserId;
-            final toId = paidByYou ? targetUserId : userId;
-            final expRow = await _supabase
-                .from('expenses')
-                .insert({
-                  'description': desc,
-                  'total_amount': totalAmount,
-                  'currency': 'INR',
-                  'date': dateStr,
-                  'created_by': userId,
-                  'split_type': 'settlement',
-                  'category_id': 7,
-                  'created_at': dateStr,
-                  'updated_at': dateStr,
-                })
-                .select('id')
-                .single();
-            final newExpId = (expRow['id'] as num).toInt();
-            await _supabase.from('expense_participants').insert([
-              {
-                'expense_id': newExpId,
-                'user_id': fromId,
-                'share_amount': 0.0,
-                'paid_amount': totalAmount,
-                'settled': true,
-              },
-              {
-                'expense_id': newExpId,
-                'user_id': toId,
-                'share_amount': totalAmount,
-                'paid_amount': 0.0,
-                'settled': true,
-              },
-            ]);
-          } catch (e) {
-            LoggerService.warning('Could not migrate local settlement: $e');
-          }
-        } else if (expId > 0 && totalAmount > 0) {
-          try {
-            final existingParts = await _supabase
-                .from('expense_participants')
-                .select('user_id')
-                .eq('expense_id', expId);
-            final existingUids =
-                existingParts.map((p) => p['user_id'].toString()).toSet();
-
-            final rowsToInsert = <Map<String, dynamic>>[];
-            if (!existingUids.contains(userId)) {
-              rowsToInsert.add({
-                'expense_id': expId,
-                'user_id': userId,
-                'share_amount': yourShare,
-                'paid_amount': paidByYou ? totalAmount : 0.0,
-                'settled': false,
-              });
-            }
-            if (!existingUids.contains(targetUserId)) {
-              rowsToInsert.add({
-                'expense_id': expId,
-                'user_id': targetUserId,
-                'share_amount': friendShare,
-                'paid_amount': paidByYou ? 0.0 : totalAmount,
-                'settled': false,
-              });
-            }
-            if (rowsToInsert.isNotEmpty) {
-              await _supabase
-                  .from('expense_participants')
-                  .insert(rowsToInsert);
-            }
-          } catch (e) {
-            LoggerService.warning(
-                'Could not migrate local expense $expId participants: $e');
-          }
-        }
+      // Anything still kept on this device goes online first, so the
+      // reassignment below carries it over with everything else. If that
+      // fails, stop: merging now would lose those records.
+      if (!await LocalFriendDataUpload.uploadFriend(customFriendId)) {
+        LoggerService.warning(
+            'Merge of $customFriendId postponed: local records not uploaded yet.');
+        return;
       }
 
-      // Migrate any DB rows pointing at customFriendId
+      // Migrate any DB rows pointing at customFriendId (both user_id and custom_friend_id)
       try {
         await _supabase
             .from('expense_participants')
             .update({'user_id': targetUserId})
             .eq('user_id', customFriendId);
+      } catch (_) {}
+      try {
+        final cfParts = await _supabase
+            .from('expense_participants')
+            .select('id, expense_id')
+            .eq('custom_friend_id', customFriendId);
+        for (final row in cfParts) {
+          final rowId = row['id'];
+          final eid = row['expense_id'];
+          final existingTarget = await _supabase
+              .from('expense_participants')
+              .select('id')
+              .eq('expense_id', eid)
+              .eq('user_id', targetUserId)
+              .limit(1);
+          if (existingTarget.isEmpty) {
+            await _supabase
+                .from('expense_participants')
+                .update({'user_id': targetUserId, 'custom_friend_id': null})
+                .eq('id', rowId);
+          } else {
+            await _supabase
+                .from('expense_participants')
+                .delete()
+                .eq('id', rowId);
+          }
+        }
       } catch (_) {}
       try {
         await _supabase
@@ -815,10 +723,10 @@ class FriendProvider with ChangeNotifier {
     // 2. Fetch shared expenses via RPC (only if not an unlinked custom friend)
     final List<Map<String, dynamic>> expenses = [];
     final List<Map<String, dynamic>> payments = [];
-    double expensesYouOwe = 0.0;
-    double expensesYouAreOwed = 0.0;
-    double paidToFriend = 0.0;
-    double receivedFromFriend = 0.0;
+    // currency -> net (positive: the friend owes you). Never summed across
+    // currencies.
+    final Map<String, double> netByCurrency = {};
+    final String home = CurrencyProvider.homeCode;
 
     bool isCustomUnlinked = false;
     if (profile?['is_custom'] == true) {
@@ -836,8 +744,89 @@ class FriendProvider with ChangeNotifier {
       }
     }
 
+    final friendDisplayName =
+        (profile?['full_name'] as String?)?.trim().isNotEmpty == true
+            ? profile!['full_name'].toString().trim()
+            : (profile?['username']?.toString() ?? 'Friend');
+
     if (!isCustomUnlinked) {
-      final targetUserId = profile?['linked_user_id'] ?? friendId;
+      final targetUserId = (profile?['linked_user_id'] ?? friendId).toString();
+      final Set<int> seenExpenseIds = {};
+
+      void addExpenseRow({
+        required int expId,
+        required String desc,
+        required double amount,
+        required double yourShare,
+        required double friendShare,
+        required double youPaid,
+        required double friendPaid,
+        required DateTime date,
+        required String? creatorName,
+        required bool isSettlement,
+        required String currency,
+        int? groupId,
+        String? groupName,
+      }) {
+        if (expId > 0 && !seenExpenseIds.add(expId)) return;
+
+        double netImpact = 0.0;
+        if (youPaid > 0 && friendShare > 0) {
+          final coverage =
+              amount > 0 ? (youPaid / amount).clamp(0.0, 1.0) : 1.0;
+          netImpact += friendShare * coverage;
+        }
+        if (friendPaid > 0 && yourShare > 0) {
+          final coverage =
+              amount > 0 ? (friendPaid / amount).clamp(0.0, 1.0) : 1.0;
+          netImpact -= yourShare * coverage;
+        }
+        CurrencyBalances.add(netByCurrency, currency, netImpact);
+
+        if (isSettlement) {
+          payments.add({
+            'expense_id': expId,
+            'from_user_id': youPaid > 0 ? userId : targetUserId,
+            'to_user_id': youPaid > 0 ? targetUserId : userId,
+            'amount': amount,
+            'currency': currency,
+            'payment_date': date.toIso8601String(),
+            'notes': desc,
+          });
+        }
+
+        final String payerName;
+        if (youPaid > 0.01 && friendPaid > 0.01) {
+          payerName = 'You & $friendDisplayName';
+        } else if (friendPaid > 0.01) {
+          payerName = friendDisplayName;
+        } else if (youPaid > 0.01) {
+          payerName = 'You';
+        } else {
+          payerName = creatorName ?? 'Unknown';
+        }
+
+        expenses.add({
+          'id': expId,
+          'description': desc,
+          'amount': amount,
+          'date': date,
+          'date_iso': date.toIso8601String(),
+          'creator_name': creatorName,
+          'payer_name': payerName,
+          'your_share': yourShare,
+          'friend_share': friendShare,
+          'you_paid': youPaid,
+          'friend_paid': friendPaid,
+          'net_impact': netImpact,
+          'currency': currency,
+          'is_settlement_expense': isSettlement,
+          'is_settlement': isSettlement,
+          'group_id': groupId,
+          'group_name': groupName,
+        });
+      }
+
       try {
         final expensesRes = await _supabase.rpc(
           'get_shared_expenses',
@@ -848,125 +837,460 @@ class FriendProvider with ChangeNotifier {
         );
 
         if (expensesRes is List) {
+          // The RPC returns neither kind nor (always) currency; look them
+          // up rather than guessing from the description.
+          final Map<int, String> currencyById = {};
+          final Map<int, String?> kindById = {};
+          final rpcIds = <int>[
+            for (final e in expensesRes) (e['id'] as num).toInt(),
+          ];
+          if (rpcIds.isNotEmpty) {
+            List<Map<String, dynamic>> rows;
+            try {
+              rows = await SupabaseBatch.inChunks(
+                  rpcIds,
+                  (c) => _supabase
+                      .from('expenses')
+                      .select('id, currency, kind')
+                      .inFilter('id', c));
+            } on PostgrestException {
+              // Database without the kind column yet.
+              rows = await SupabaseBatch.inChunks(
+                  rpcIds,
+                  (c) => _supabase
+                      .from('expenses')
+                      .select('id, currency')
+                      .inFilter('id', c));
+            }
+            for (final r in rows) {
+              final id = (r['id'] as num).toInt();
+              currencyById[id] = (r['currency'] ?? home).toString();
+              kindById[id] = r['kind']?.toString();
+            }
+          }
           for (final e in expensesRes) {
-            final amount = _toDouble(e['total_amount']);
-            final yourShare = _toDouble(e['your_share']);
+            final amount = asDouble(e['total_amount']);
+            final yourShare = asDouble(e['your_share']);
             final friendShare = e['friend_share'] != null
-                ? _toDouble(e['friend_share'])
+                ? asDouble(e['friend_share'])
                 : (amount > yourShare ? amount - yourShare : 0.0);
-            final youPaid = _toDouble(e['you_paid']);
-            final friendPaid = _toDouble(e['friend_paid']);
+            final youPaid = asDouble(e['you_paid']);
+            final friendPaid = asDouble(e['friend_paid']);
             final desc = (e['description'] ?? '').toString();
-            final isSettlement = e['split_type'] == 'settlement' ||
-                desc.startsWith('Settlement — ');
-
-            if (youPaid > 0 && friendShare > 0) {
-              final coverage =
-                  amount > 0 ? (youPaid / amount).clamp(0.0, 1.0) : 1.0;
-              expensesYouAreOwed += friendShare * coverage;
-            }
-            if (friendPaid > 0 && yourShare > 0) {
-              final coverage =
-                  amount > 0 ? (friendPaid / amount).clamp(0.0, 1.0) : 1.0;
-              expensesYouOwe += yourShare * coverage;
-            }
-
-            if (isSettlement) {
-              payments.add({
-                'expense_id': e['id'],
-                'from_user_id': youPaid > 0 ? userId : targetUserId.toString(),
-                'to_user_id': youPaid > 0 ? targetUserId.toString() : userId,
-                'amount': amount,
-                'payment_date': e['date'],
-                'notes': desc,
-              });
-            }
-
-            expenses.add({
-              'id': (e['id'] as num).toInt(),
-              'description': desc,
-              'amount': amount,
-              'date': DateTime.parse(e['date'] as String),
-              'creator_name': e['creator_name'],
-              'your_share': yourShare,
-              'you_paid': youPaid,
-              'friend_paid': friendPaid,
-              'is_settlement_expense': isSettlement,
+            final isSettlement = Expense.isSettlementRecord({
+              ...Map<String, dynamic>.from(e as Map),
+              'kind': kindById[(e['id'] as num).toInt()],
             });
+            addExpenseRow(
+              expId: (e['id'] as num).toInt(),
+              desc: desc,
+              amount: amount,
+              yourShare: yourShare,
+              friendShare: friendShare,
+              youPaid: youPaid,
+              friendPaid: friendPaid,
+              date: DateTime.parse(e['date'] as String),
+              creatorName: e['creator_name']?.toString(),
+              isSettlement: isSettlement,
+              currency: (e['currency']?.toString() ?? '').isNotEmpty
+                  ? e['currency'].toString()
+                  : (currencyById[(e['id'] as num).toInt()] ?? home),
+              groupId: (e['group_id'] as num?)?.toInt(),
+              groupName: e['group_name']?.toString(),
+            );
           }
         }
       } catch (e) {
         LoggerService.warning('Error fetching shared expenses via rpc: $e');
       }
 
-      // 3. Fetch payments
+      // Supplement with any shared expenses (including group expenses or
+      // un-migrated custom_friend_id rows) missed by get_shared_expenses.
+      try {
+        final myPartRows = await _supabase
+            .from('expense_participants')
+            .select('expense_id, share_amount, paid_amount')
+            .eq('user_id', userId);
+        final myByExp = <int, Map<String, dynamic>>{
+          for (final r in myPartRows)
+            (r['expense_id'] as num).toInt(): Map<String, dynamic>.from(r),
+        };
+
+        if (myByExp.isNotEmpty) {
+          final myExpIds = myByExp.keys.toList();
+          final friendPartRows = await _supabase
+              .from('expense_participants')
+              .select('expense_id, user_id, custom_friend_id, share_amount, paid_amount')
+              .inFilter('expense_id', myExpIds)
+              .or('user_id.eq.$targetUserId,custom_friend_id.eq.$friendIdStr');
+
+          final Map<int, Map<String, dynamic>> friendByExp = {};
+          for (final r in friendPartRows) {
+            friendByExp[(r['expense_id'] as num).toInt()] =
+                Map<String, dynamic>.from(r);
+          }
+
+          final missingExpIds = friendByExp.keys
+              .where((id) => !seenExpenseIds.contains(id))
+              .toList();
+
+          if (missingExpIds.isNotEmpty) {
+            final extraExps = await _supabase
+                .from('expenses')
+                .select(
+                    '*, groups(name), creator:created_by(full_name, username)')
+                .inFilter('id', missingExpIds);
+
+            for (final exp in extraExps) {
+              final eid = (exp['id'] as num).toInt();
+              final myP = myByExp[eid]!;
+              final frP = friendByExp[eid]!;
+              final amount = asDouble(exp['total_amount']);
+              final yourShare = asDouble(myP['share_amount']);
+              final friendShare = asDouble(frP['share_amount']);
+              final youPaid = asDouble(myP['paid_amount']);
+              final friendPaid = asDouble(frP['paid_amount']);
+              final desc = (exp['description'] ?? 'Expense').toString();
+              final isSettlement = Expense.isSettlementRecord(exp);
+              final grp = exp['groups'] as Map<String, dynamic>?;
+              final creator = exp['creator'] as Map<String, dynamic>?;
+              final cName = (creator?['full_name'] as String?)?.isNotEmpty == true
+                  ? creator!['full_name'].toString()
+                  : creator?['username']?.toString();
+
+              addExpenseRow(
+                expId: eid,
+                desc: desc,
+                amount: amount,
+                yourShare: yourShare,
+                friendShare: friendShare,
+                youPaid: youPaid,
+                friendPaid: friendPaid,
+                date: DateTime.tryParse(exp['date']?.toString() ?? '') ??
+                    DateTime.now(),
+                creatorName: cName,
+                isSettlement: isSettlement,
+                currency: (exp['currency'] ?? home).toString(),
+                groupId: (exp['group_id'] as num?)?.toInt(),
+                groupName: grp?['name']?.toString(),
+              );
+            }
+          }
+        }
+      } catch (e) {
+        LoggerService.warning('Direct shared expense supplement skipped: $e');
+      }
+
+      // Enrich group_name for RPC-returned expenses that have group_id but no group_name
+      final groupIdsToLookup = expenses
+          .where((e) => e['group_id'] != null && e['group_name'] == null)
+          .map((e) => e['group_id'] as int)
+          .toSet()
+          .toList();
+      if (groupIdsToLookup.isNotEmpty) {
+        try {
+          final grpRows = await _supabase
+              .from('groups')
+              .select('id, name')
+              .inFilter('id', groupIdsToLookup);
+          final grpNames = <int, String>{
+            for (final g in grpRows)
+              (g['id'] as num).toInt(): (g['name'] ?? 'Group').toString(),
+          };
+          for (final e in expenses) {
+            final gid = e['group_id'] as int?;
+            if (gid != null && e['group_name'] == null) {
+              e['group_name'] = grpNames[gid];
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Resolve actual payer names for expenses paid by a 3rd party
+      // (where neither you_paid nor friend_paid > 0).
+      final thirdPartyExpIds = expenses
+          .where((e) =>
+              (e['id'] as int) > 0 &&
+              e['is_settlement'] != true &&
+              ((e['you_paid'] as num?)?.toDouble() ?? 0.0) <= 0.01 &&
+              ((e['friend_paid'] as num?)?.toDouble() ?? 0.0) <= 0.01)
+          .map((e) => e['id'] as int)
+          .toList();
+      if (thirdPartyExpIds.isNotEmpty) {
+        try {
+          final payerRows = await _supabase
+              .from('expense_participants')
+              .select('expense_id, user_id, custom_friend_id, paid_amount')
+              .inFilter('expense_id', thirdPartyExpIds)
+              .gt('paid_amount', 0.01);
+          final uids = payerRows
+              .map((r) => r['user_id']?.toString())
+              .whereType<String>()
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
+          final cfIds = payerRows
+              .map((r) => r['custom_friend_id']?.toString())
+              .whereType<String>()
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
+          final Map<String, String> pNames = {};
+          if (uids.isNotEmpty) {
+            final profs = await _supabase
+                .from('profiles')
+                .select('id, full_name, username')
+                .inFilter('id', uids);
+            for (final p in profs) {
+              final fn = (p['full_name'] as String?)?.trim();
+              final un = (p['username'] as String?)?.trim();
+              pNames[p['id'].toString()] = (fn != null && fn.isNotEmpty)
+                  ? fn
+                  : (un != null && un.isNotEmpty ? un : 'Someone');
+            }
+          }
+          if (cfIds.isNotEmpty) {
+            final cfs = await _supabase
+                .from('custom_friends')
+                .select('id, name')
+                .inFilter('id', cfIds);
+            for (final c in cfs) {
+              pNames['cf:${c['id']}'] = (c['name'] ?? 'Someone').toString().trim();
+            }
+          }
+          final Map<int, List<String>> resolvedByExp = {};
+          for (final r in payerRows) {
+            final eid = (r['expense_id'] as num).toInt();
+            final uid = r['user_id']?.toString();
+            final cfId = r['custom_friend_id']?.toString();
+            final label = uid != null && uid.isNotEmpty
+                ? (uid == userId ? 'You' : (pNames[uid] ?? 'Someone'))
+                : (cfId != null && cfId.isNotEmpty
+                    ? (pNames['cf:$cfId'] ?? 'Someone')
+                    : 'Someone');
+            final list = resolvedByExp.putIfAbsent(eid, () => []);
+            if (!list.contains(label)) list.add(label);
+          }
+          for (final e in expenses) {
+            final names = resolvedByExp[e['id']];
+            if (names != null && names.isNotEmpty) {
+              e['payer_name'] = names.length == 1
+                  ? names.first
+                  : (names.length == 2
+                      ? '${names[0]} & ${names[1]}'
+                      : '${names.length} people');
+            }
+          }
+        } catch (e) {
+          LoggerService.warning('Third-party payer lookup skipped: $e');
+        }
+      }
+
+      // 3. Fetch payments & include them in the unified timeline
       try {
         final paymentsRes = await PaymentService().fetchPaymentsBetweenUsers(
           userId,
-          targetUserId.toString(),
+          targetUserId,
         );
         for (final p in paymentsRes) {
-          final pAmt = _toDouble(p['amount']);
-          if (p['from_user_id'] == userId) {
-            paidToFriend += pAmt;
-          } else {
-            receivedFromFriend += pAmt;
-          }
+          final pAmt = asDouble(p['amount']);
+          final fromMe = p['from_user_id'] == userId;
+          final pCurrency = (p['currency']?.toString() ?? '').isNotEmpty
+              ? p['currency'].toString()
+              : home;
+          CurrencyBalances.add(netByCurrency, pCurrency, fromMe ? pAmt : -pAmt);
           payments.add(Map<String, dynamic>.from(p));
+
+          final pDate =
+              DateTime.tryParse(p['payment_date']?.toString() ?? '') ??
+                  DateTime.now();
+          final note = p['notes']?.toString().trim();
+          final desc = (note != null && note.isNotEmpty)
+              ? 'Settlement — $note'
+              : (fromMe
+                  ? 'Settlement — You paid $friendDisplayName'
+                  : 'Settlement — $friendDisplayName paid you');
+          expenses.add({
+            'id': 0,
+            'payment_id': p['id'],
+            'description': desc,
+            'amount': pAmt,
+            'date': pDate,
+            'date_iso': pDate.toIso8601String(),
+            'creator_name': fromMe ? 'You' : friendDisplayName,
+            'payer_name': fromMe ? 'You' : friendDisplayName,
+            'your_share': 0.0,
+            'friend_share': 0.0,
+            'you_paid': fromMe ? pAmt : 0.0,
+            'friend_paid': fromMe ? 0.0 : pAmt,
+            'net_impact': fromMe ? pAmt : -pAmt,
+            'currency': pCurrency,
+            'is_settlement': true,
+            'is_payment_record': true,
+          });
         }
       } catch (e) {
         LoggerService.warning('Error fetching payments between users: $e');
       }
-    }
+    } else {
+      // Unlinked custom friend: combine online custom_friend_id participations + local cache
+      final Set<int> seenOnlineIds = {};
+      try {
+        final cfPartRows = await _supabase
+            .from('expense_participants')
+            .select('expense_id, share_amount, paid_amount')
+            .eq('custom_friend_id', friendIdStr);
+        final cfByExp = <int, Map<String, dynamic>>{
+          for (final r in cfPartRows)
+            (r['expense_id'] as num).toInt(): Map<String, dynamic>.from(r),
+        };
+        if (cfByExp.isNotEmpty) {
+          final expIds = cfByExp.keys.toList();
+          final myPartRows = await _supabase
+              .from('expense_participants')
+              .select('expense_id, share_amount, paid_amount')
+              .eq('user_id', userId)
+              .inFilter('expense_id', expIds);
+          final myByExp = <int, Map<String, dynamic>>{
+            for (final r in myPartRows)
+              (r['expense_id'] as num).toInt(): Map<String, dynamic>.from(r),
+          };
+          final expRows = await _supabase
+              .from('expenses')
+              .select('*, groups(name)')
+              .inFilter('id', expIds);
+          for (final exp in expRows) {
+            final eid = (exp['id'] as num).toInt();
+            seenOnlineIds.add(eid);
+            final frP = cfByExp[eid]!;
+            final myP = myByExp[eid];
+            final amount = asDouble(exp['total_amount']);
+            final friendShare = asDouble(frP['share_amount']);
+            final friendPaid = asDouble(frP['paid_amount']);
+            final yourShare = myP != null ? asDouble(myP['share_amount']) : 0.0;
+            final youPaid = myP != null ? asDouble(myP['paid_amount']) : 0.0;
 
-    if (expenses.isEmpty) {
+            double netImpact = 0.0;
+            if (youPaid > 0 && friendShare > 0) {
+              final cov = amount > 0 ? (youPaid / amount).clamp(0.0, 1.0) : 1.0;
+              netImpact += friendShare * cov;
+            }
+            if (friendPaid > 0 && yourShare > 0) {
+              final cov = amount > 0 ? (friendPaid / amount).clamp(0.0, 1.0) : 1.0;
+              netImpact -= yourShare * cov;
+            }
+            final expCurrency = (exp['currency'] ?? home).toString();
+            CurrencyBalances.add(netByCurrency, expCurrency, netImpact);
+
+            final grp = exp['groups'] as Map<String, dynamic>?;
+            final dt = DateTime.tryParse(exp['date']?.toString() ?? '') ??
+                DateTime.now();
+            final payerName = (youPaid > 0.01 && friendPaid > 0.01)
+                ? 'You & $friendDisplayName'
+                : (friendPaid > 0.01 ? friendDisplayName : 'You');
+
+            expenses.add({
+              'id': eid,
+              'description': (exp['description'] ?? 'Expense').toString(),
+              'amount': amount,
+              'date': dt,
+              'date_iso': dt.toIso8601String(),
+              'creator_name': payerName,
+              'payer_name': payerName,
+              'your_share': yourShare,
+              'friend_share': friendShare,
+              'you_paid': youPaid,
+              'friend_paid': friendPaid,
+              'net_impact': netImpact,
+              'currency': expCurrency,
+              'is_settlement': Expense.isSettlementRecord(exp),
+              'group_id': (exp['group_id'] as num?)?.toInt(),
+              'group_name': grp?['name']?.toString(),
+            });
+          }
+        }
+      } catch (e) {
+        LoggerService.warning('Online custom friend expenses skipped: $e');
+      }
+
       final customExpenses =
           await CustomFriendBalanceService.getExpenses(friendIdStr);
-      final customBal =
-          await CustomFriendBalanceService.getBalance(friendIdStr);
-      expensesYouAreOwed += customBal['youAreOwed'] ?? 0.0;
-      expensesYouOwe += customBal['youOwe'] ?? 0.0;
+      if (seenOnlineIds.isEmpty) {
+        final customBal =
+            await CustomFriendBalanceService.getBalance(friendIdStr);
+        CurrencyBalances.add(netByCurrency, home,
+            (customBal['youAreOwed'] ?? 0.0) - (customBal['youOwe'] ?? 0.0));
+      }
 
       for (final ce in customExpenses) {
+        final eid = (ce['expense_id'] as num?)?.toInt() ?? 0;
+        if (eid > 0 && seenOnlineIds.contains(eid)) continue;
+        final totalAmt = (ce['total_amount'] as num?)?.toDouble() ?? 0.0;
+        final paidByYou = ce['paid_by_you'] == true;
+        final isSettlement = ce['is_settlement'] == true;
+        final friendShare = (ce['friend_share'] as num?)?.toDouble() ?? 0.0;
+        final yourShare = (ce['your_share'] as num?)?.toDouble() ?? 0.0;
+        final netImpact = isSettlement
+            ? (paidByYou ? totalAmt : -totalAmt)
+            : (paidByYou ? friendShare : -yourShare);
+        if (seenOnlineIds.isNotEmpty) {
+          CurrencyBalances.add(netByCurrency, home, netImpact);
+        }
+        final dateIso = ce['date']?.toString() ?? DateTime.now().toIso8601String();
+        final dt = DateTime.tryParse(dateIso) ?? DateTime.now();
         expenses.add({
-          'id': ce['expense_id'] ?? 0,
+          'id': eid,
           'description': ce['description'] ?? 'Expense',
-          'amount': (ce['total_amount'] as num?)?.toDouble() ?? 0.0,
-          'date': ce['date'] != null
-              ? DateTime.tryParse(ce['date'] as String) ?? DateTime.now()
-              : DateTime.now(),
-          'creator_name': ce['paid_by_you'] == true
-              ? 'You'
-              : (profile?['full_name'] ?? 'Friend'),
-          'your_share': (ce['your_share'] as num?)?.toDouble() ?? 0.0,
-          'you_paid': ce['paid_by_you'] == true
-              ? (ce['total_amount'] as num?)?.toDouble() ?? 0.0
-              : 0.0,
-          'friend_paid': ce['paid_by_you'] != true
-              ? (ce['total_amount'] as num?)?.toDouble() ?? 0.0
-              : 0.0,
-          'is_settlement': ce['is_settlement'] == true,
+          'amount': totalAmt,
+          'date': dt,
+          'date_iso': dateIso,
+          'creator_name': paidByYou ? 'You' : friendDisplayName,
+          'payer_name': paidByYou ? 'You' : friendDisplayName,
+          'your_share': yourShare,
+          'friend_share': friendShare,
+          'you_paid': paidByYou ? totalAmt : 0.0,
+          'friend_paid': !paidByYou ? totalAmt : 0.0,
+          'net_impact': netImpact,
+          'currency': home,
+          'is_settlement': isSettlement,
         });
       }
     }
 
-    final net = (expensesYouAreOwed - expensesYouOwe) +
-        (paidToFriend - receivedFromFriend);
-    final youAreOwed = net > 0 ? net : 0.0;
-    final youOwe = net < 0 ? net.abs() : 0.0;
+    expenses.sort((a, b) => (b['date'] as DateTime).compareTo(a['date'] as DateTime));
 
-    _friendBalances[friendId.toString()] = {
-      'youOwe': youOwe,
-      'youAreOwed': youAreOwed,
-    };
+    // The headline comes from the same per-person balances as the friends
+    // list and home totals, so all three always agree; the rows above
+    // explain it.
+    try {
+      final key = isCustomUnlinked
+          ? friendId.toString()
+          : (profile?['linked_user_id'] ?? friendId).toString();
+      final shared = (await BalanceService.instance.fetch(force: true))[key];
+      if (shared != null) {
+        netByCurrency
+          ..clear()
+          ..addAll(shared);
+      }
+    } catch (e) {
+      LoggerService.warning('Shared balance unavailable, using rows: $e');
+    }
+
+    _setFriendNets(friendId.toString(), netByCurrency);
+    final nets = _friendNets[friendId.toString()]!;
+    final currency = _friendBalanceCurrency[friendId.toString()]!;
+    final net = nets[currency] ?? 0.0;
 
     return {
       'profile': profile,
       'expenses': expenses,
       'payments': payments,
+      // Headline balance, in `currency`; `nets` has every currency.
+      'currency': currency,
+      'nets': nets,
       'netBalance': net,
-      'youAreOwed': youAreOwed,
-      'youOwe': youOwe,
+      'youAreOwed': net > 0 ? net : 0.0,
+      'youOwe': net < 0 ? -net : 0.0,
     };
   }
 
@@ -974,13 +1298,29 @@ class FriendProvider with ChangeNotifier {
 
   StreamSubscription<String>? _realtimeSub;
 
+  StreamSubscription<String?>? _sessionSub;
+
+  /// Drops everything belonging to the previous account.
+  void _resetForNewUser() {
+    _friends = [];
+    _pendingReceived = [];
+    _pendingSent = [];
+    _friendBalances.clear();
+    _friendNets.clear();
+    _friendBalanceCurrency.clear();
+    _hasFetched = false;
+    _error = null;
+    notifyListeners();
+  }
+
   FriendProvider() {
+    _sessionSub =
+        SessionService.instance.userChanged.listen((_) => _resetForNewUser());
     _realtimeSub = RealtimeService.instance.changes.listen((table) {
       if (const {
         'friendships',
         'custom_friends',
         'profiles',
-        'balances',
         'payments',
         'expenses',
         'expense_participants',
@@ -993,6 +1333,7 @@ class FriendProvider with ChangeNotifier {
   @override
   void dispose() {
     _realtimeSub?.cancel();
+    _sessionSub?.cancel();
     super.dispose();
   }
 }

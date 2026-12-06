@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart';
@@ -26,6 +27,11 @@ class ReceiptScannerSection extends StatelessWidget {
   final VoidCallback? onDownloadPdf;
   final VoidCallback? onAddCharge;
   final Function(int index)? onDeleteItem;
+  final Function(int index)? onAssignAllToItem;
+  final File? receiptImageFile;
+  final String? receiptImageUrl;
+  final VoidCallback? onRemoveReceipt;
+  final VoidCallback? onScanReceipt;
 
   const ReceiptScannerSection({
     super.key,
@@ -35,21 +41,42 @@ class ReceiptScannerSection extends StatelessWidget {
     this.onDownloadPdf,
     this.onAddCharge,
     this.onDeleteItem,
+    this.onAssignAllToItem,
+    this.receiptImageFile,
+    this.receiptImageUrl,
+    this.onRemoveReceipt,
+    this.onScanReceipt,
   });
 
   @override
   Widget build(BuildContext context) {
+    final hasAttachedBill = receiptImageFile != null ||
+        (receiptImageUrl != null && receiptImageUrl!.isNotEmpty);
+
     if (billEntries.isEmpty) {
-      if (onAddCharge == null) return const SizedBox.shrink();
+      if (onAddCharge == null && !hasAttachedBill) {
+        return const SizedBox.shrink();
+      }
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8.0),
-        child: OutlinedButton.icon(
-          icon: const Icon(Icons.add_circle_outline),
-          label: const Text('Add Custom Charge (Tax, Discount, Tip, etc.)'),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size.fromHeight(46),
-          ),
-          onPressed: onAddCharge,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (hasAttachedBill) ...[
+              _buildAttachedBillCard(context),
+              const SizedBox(height: 8),
+            ],
+            if (onAddCharge != null)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.add_circle_outline),
+                label:
+                    const Text('Add Custom Charge (Tax, Discount, Tip, etc.)'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(46),
+                ),
+                onPressed: onAddCharge,
+              ),
+          ],
         ),
       );
     }
@@ -59,6 +86,10 @@ class ReceiptScannerSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (hasAttachedBill) ...[
+          _buildAttachedBillCard(context),
+          const SizedBox(height: 12),
+        ],
         // Section Title with Item Count
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -212,6 +243,16 @@ class ReceiptScannerSection extends StatelessWidget {
                             ],
                           ),
                         ),
+                        if (onAssignAllToItem != null)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: () => onAssignAllToItem!(index),
+                            child: const Text('All'),
+                          ),
                         IconButton(
                           icon: const Icon(Icons.edit_outlined, size: 20),
                           tooltip: 'Assign people',
@@ -235,6 +276,68 @@ class ReceiptScannerSection extends StatelessWidget {
 
         const SizedBox(height: 20),
       ],
+    );
+  }
+
+  Widget _buildAttachedBillCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Card(
+      color: colorScheme.primaryContainer.withValues(alpha: 0.35),
+      child: ListTile(
+        leading: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: receiptImageFile != null
+              ? Image.file(
+                  receiptImageFile!,
+                  width: 44,
+                  height: 44,
+                  fit: BoxFit.cover,
+                )
+              : Image.network(
+                  receiptImageUrl!,
+                  width: 44,
+                  height: 44,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) =>
+                      const Icon(Icons.receipt_long_outlined),
+                ),
+        ),
+        title: const Text(
+          'Bill attached',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: const Text('Tap to preview receipt'),
+        onTap: () {
+          showDialog(
+            context: context,
+            builder: (_) => Dialog(
+              child: InteractiveViewer(
+                child: receiptImageFile != null
+                    ? Image.file(receiptImageFile!, fit: BoxFit.contain)
+                    : Image.network(receiptImageUrl!, fit: BoxFit.contain),
+              ),
+            ),
+          );
+        },
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (onScanReceipt != null)
+              IconButton(
+                icon: const Icon(Icons.add_a_photo_outlined, size: 20),
+                tooltip: 'Scan another bill',
+                onPressed: onScanReceipt,
+              ),
+            if (onRemoveReceipt != null)
+              IconButton(
+                icon: const Icon(Icons.close, size: 20),
+                tooltip: 'Remove attached bill',
+                onPressed: onRemoveReceipt,
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

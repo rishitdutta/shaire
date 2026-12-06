@@ -1,8 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../providers/user_provider.dart';
-import 'package:provider/provider.dart';
+import 'session_service.dart';
+import 'friendly_error.dart';
 
 class AuthService {
   final SupabaseClient? _client;
@@ -13,11 +13,8 @@ class AuthService {
   // Sign out function
   Future<void> signOut(BuildContext context) async {
     try {
-      // Clear cached user data
-      await Provider.of<UserProvider>(context, listen: false).clearCache();
-
-      // Sign out from Supabase
-      await supabase.auth.signOut();
+      // SessionService clears every account-scoped cache and provider.
+      await SessionService.instance.signOut();
 
       // Clear navigation stack and go to splash screen
       if (context.mounted) {
@@ -26,7 +23,7 @@ class AuthService {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error signing out: $e')),
+          SnackBar(content: Text('Error signing out: ${friendlyError(e)}')),
         );
       }
     }

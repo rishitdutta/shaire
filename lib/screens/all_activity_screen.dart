@@ -8,6 +8,7 @@ import '../providers/currency_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
+import '../services/supabase_batch.dart';
 import '../theme/theme.dart';
 import 'expense_details_screen.dart';
 
@@ -71,23 +72,16 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
       return;
     }
 
-    if (expenseProvider.participantIdsByExpense.isNotEmpty) {
-      setState(() {
-        _participantsByExpense
-          ..clear()
-          ..addAll(expenseProvider.participantIdsByExpense);
-      });
-      return;
-    }
-
     final expenseIds = expenseProvider.expenses.map((e) => e.id).toList();
     if (expenseIds.isEmpty) return;
 
     try {
-      final rows = await Supabase.instance.client
-          .from('expense_participants')
-          .select('expense_id, user_id')
-          .inFilter('expense_id', expenseIds);
+      final rows = await SupabaseBatch.inChunks(
+          expenseIds,
+          (c) => Supabase.instance.client
+              .from('expense_participants')
+              .select('expense_id, user_id')
+              .inFilter('expense_id', c));
       if (!mounted) return;
       setState(() {
         _participantsByExpense.clear();
@@ -858,7 +852,7 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
                                           backgroundColor: theme
                                               .colorScheme.primaryContainer,
                                           child: Icon(
-                                            expense.splitType == 'settlement'
+                                            expense.isSettlement
                                                 ? Icons.handshake
                                                 : _getCategoryIcon(
                                                     expense.categoryName),
@@ -881,7 +875,7 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
                                                 overflow: TextOverflow.ellipsis,
                                               ),
                                               Text(
-                                                '${expenseProvider.didCurrentUserPay(expense) ? 'You paid' : 'Someone paid'} • ${expense.categoryName}${expense.groupId != null && groupNamesById.containsKey(expense.groupId) ? ' • ${groupNamesById[expense.groupId]}' : ''}',
+                                                '${expenseProvider.payerLabelFor(expense)} • ${expense.categoryName}${expense.groupId != null && groupNamesById.containsKey(expense.groupId) ? ' • ${groupNamesById[expense.groupId]}' : ''}',
                                                 style:
                                                     theme.textTheme.bodySmall,
                                                 maxLines: 1,
@@ -894,8 +888,9 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
                                         FittedBox(
                                           fit: BoxFit.scaleDown,
                                           child: Text(
-                                            currencyProvider
-                                                .format(expense.totalAmount),
+                                            currencyProvider.formatIn(
+                                                expense.totalAmount,
+                                                expense.currency),
                                             style: const TextStyle(
                                                 fontWeight: FontWeight.bold),
                                           ),

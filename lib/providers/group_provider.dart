@@ -4,10 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/expense.dart';
 import '../database/notifications.dart' as app_notif;
+import '../services/custom_friend_balance_service.dart';
+import '../providers/currency_provider.dart';
 import '../services/data_cache.dart';
+import '../services/money.dart';
 import '../services/debt_simplification_service.dart';
 import '../services/logger_service.dart';
 import '../services/realtime_service.dart';
+import '../services/session_service.dart';
+import '../services/friendly_error.dart';
 
 class GroupProvider with ChangeNotifier {
   final SupabaseClient _supabase = Supabase.instance.client;
@@ -32,7 +37,7 @@ class GroupProvider with ChangeNotifier {
       ttl: const Duration(seconds: 45),
       force: force,
       fetch: _fetchGroupsFromNetwork,
-    );
+    ).catchError((Object _) => false);
   }
 
   Future<void> _fetchGroupsFromNetwork() async {
@@ -87,10 +92,11 @@ class GroupProvider with ChangeNotifier {
       notifyListeners();
     } catch (e) {
       LoggerService.error("Error fetching groups: $e");
-      _error = "Failed to load groups data: ${e.toString()}";
+      _error = friendlyError(e, fallback: "Couldn't load your groups. Please try again.");
       _hasFetched = true;
       _isLoading = false;
       notifyListeners();
+      rethrow; // Not marked fresh, so the next visit retries.
     }
   }
 
@@ -132,7 +138,7 @@ class GroupProvider with ChangeNotifier {
       return newGroupId;
     } catch (e, st) {
       LoggerService.error("Failed to create group", e, st);
-      _error = e.toString();
+      _error = friendlyError(e);
       rethrow;
     } finally {
       _isLoading = false;
@@ -227,7 +233,7 @@ class GroupProvider with ChangeNotifier {
 
       await fetchGroups(force: true);
     } catch (e) {
-      _error = e.toString();
+      _error = friendlyError(e);
       LoggerService.error('Error adding members: $_error', e);
       notifyListeners();
       rethrow;
@@ -293,7 +299,7 @@ class GroupProvider with ChangeNotifier {
       LoggerService.info('Successfully joined group with ID: $groupId');
       await fetchGroups(force: true);
     } catch (e) {
-      _error = e.toString();
+      _error = friendlyError(e);
       LoggerService.error('Error joining group: $_error', e);
       rethrow;
     } finally {
@@ -354,65 +360,109 @@ class GroupProvider with ChangeNotifier {
     }
 
     // 3. Fetch group-tagged expenses PLUS direct (group_id IS NULL) expenses
-    // shared exclusively between members of this group.
-    final groupExpensesRes = await _supabase.from('expenses').select('''
-        *,
-        creator:created_by(username, full_name)
-      ''').eq('group_id', groupId).order('date', ascending: false).limit(100);
+    // shared exclusively between members of this group (including expenses the
+    // current user is not a participant in).
+    List<Map<String, dynamic>> expensesRes = [];
+    List<dynamic>? rpcParticipantsRes;
+    bool loadedViaRpc = false;
 
-    final List<Map<String, dynamic>> expensesRes =
-        List<Map<String, dynamic>>.from(groupExpensesRes);
-    final Set<int> existingExpIds =
-        expensesRes.map((e) => e['id'] as int).toSet();
+    try {
+      final rpcRes = await _supabase.rpc(
+        'get_group_expenses_for_member',
+        params: {'p_group_id': groupId},
+      );
+      if (rpcRes is Map) {
+        final rawExps = rpcRes['expenses'];
+        final rawParts = rpcRes['participants'];
+        if (rawExps is List) {
+          expensesRes = rawExps
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          rpcParticipantsRes = rawParts is List ? rawParts : const [];
+          loadedViaRpc = true;
+        }
+      }
+    } catch (e) {
+      LoggerService.debug(
+          'get_group_expenses_for_member RPC unavailable, falling back: $e');
+    }
+
     final List<String> memberIdList =
         members.map((m) => m['user_id'] as String).toList();
     final Set<String> memberIdSet = memberIdList.toSet();
 
-    if (memberIdList.length >= 2) {
-      try {
-        final sharedPartRows = await _supabase
-            .from('expense_participants')
-            .select('expense_id, user_id')
-            .inFilter('user_id', memberIdList);
+    if (!loadedViaRpc) {
+      final groupExpensesRes = await _supabase.from('expenses').select('''
+          *,
+          creator:created_by(username, full_name)
+        ''').eq('group_id', groupId).order('date', ascending: false).limit(100);
 
-        final Map<int, int> memberHitsPerExp = {};
-        for (final r in sharedPartRows) {
-          final eid = r['expense_id'] as int;
-          if (!existingExpIds.contains(eid)) {
-            memberHitsPerExp[eid] = (memberHitsPerExp[eid] ?? 0) + 1;
-          }
-        }
-        final candidateIds = memberHitsPerExp.entries
-            .where((e) => e.value >= 2)
-            .map((e) => e.key)
-            .toList();
+      expensesRes = List<Map<String, dynamic>>.from(groupExpensesRes);
+      final Set<int> existingExpIds =
+          expensesRes.map((e) => e['id'] as int).toSet();
 
-        if (candidateIds.isNotEmpty) {
-          final directRes = await _supabase
-              .from('expenses')
-              .select('*, creator:created_by(username, full_name)')
-              .inFilter('id', candidateIds)
-              .isFilter('group_id', null)
-              .order('date', ascending: false)
-              .limit(100);
-
-          if (directRes.isNotEmpty) {
-            final directIds =
-                directRes.map<int>((e) => e['id'] as int).toList();
-            final allDirectParts = await _supabase
+      if (memberIdList.length >= 2) {
+        try {
+          List<dynamic> sharedPartRows;
+          try {
+            final regIds = members
+                .where((m) => m['is_custom'] != true)
+                .map((m) => m['user_id'] as String)
+                .toList();
+            final cfIds = members
+                .where((m) => m['is_custom'] == true)
+                .map((m) => m['user_id'] as String)
+                .toList();
+            final List<dynamic> combined = [];
+            if (regIds.isNotEmpty) {
+              combined.addAll(await _supabase
+                  .from('expense_participants')
+                  .select('expense_id, user_id, custom_friend_id')
+                  .inFilter('user_id', regIds));
+            }
+            if (cfIds.isNotEmpty) {
+              combined.addAll(await _supabase
+                  .from('expense_participants')
+                  .select('expense_id, user_id, custom_friend_id')
+                  .inFilter('custom_friend_id', cfIds));
+            }
+            sharedPartRows = combined;
+          } catch (_) {
+            sharedPartRows = await _supabase
                 .from('expense_participants')
                 .select('expense_id, user_id')
-                .inFilter('expense_id', directIds);
-            final Map<int, Set<String>> partsMap = {};
-            for (final p in allDirectParts) {
-              partsMap
-                  .putIfAbsent(p['expense_id'] as int, () => {})
-                  .add(p['user_id'] as String);
+                .inFilter('user_id', memberIdList);
+          }
+
+          final Map<int, Set<String>> memberHitsPerExp = {};
+          for (final r in sharedPartRows) {
+            final eid = r['expense_id'] as int;
+            if (existingExpIds.contains(eid)) continue;
+            final uid = r['user_id']?.toString();
+            final cfId = r['custom_friend_id']?.toString();
+            final effectiveId =
+                (uid != null && uid.isNotEmpty) ? uid : cfId;
+            if (effectiveId != null && memberIdSet.contains(effectiveId)) {
+              memberHitsPerExp.putIfAbsent(eid, () => {}).add(effectiveId);
             }
-            for (final exp in directRes) {
+          }
+          final candidateIds = memberHitsPerExp.entries
+              .where((e) => e.value.length >= 2)
+              .map((e) => e.key)
+              .toList();
+
+          if (candidateIds.isNotEmpty) {
+            final sharedRes = await _supabase
+                .from('expenses')
+                .select('*, creator:created_by(username, full_name)')
+                .inFilter('id', candidateIds)
+                .isFilter('group_id', null)
+                .order('date', ascending: false)
+                .limit(100);
+
+            for (final exp in sharedRes) {
               final eid = exp['id'] as int;
-              final pSet = partsMap[eid] ?? const {};
-              if (pSet.length >= 2 && memberIdSet.containsAll(pSet)) {
+              if (existingExpIds.add(eid)) {
                 expensesRes.add(Map<String, dynamic>.from(exp));
               }
             }
@@ -426,9 +476,10 @@ class GroupProvider with ChangeNotifier {
               return db.compareTo(da);
             });
           }
+        } catch (e) {
+          LoggerService.warning(
+              'Could not include shared group-member expenses: $e');
         }
-      } catch (e) {
-        LoggerService.warning('Could not include direct group-member expenses: $e');
       }
     }
 
@@ -457,53 +508,66 @@ class GroupProvider with ChangeNotifier {
       netBalances: {},
     );
 
-    bool usedRpc = false;
-    if (memberIds.length >= 2) {
-      try {
-        final rpcRows = await _supabase.rpc(
-          'get_group_pairwise_debts',
-          params: {'p_group_id': groupId},
-        );
-        if (rpcRows is List) {
-          final edges = <DebtEdge>[];
-          for (final row in rpcRows) {
-            final map = Map<String, dynamic>.from(row as Map);
-            final fromId = map['from_user_id']?.toString();
-            final toId = map['to_user_id']?.toString();
-            final rawAmt = map['amount'];
-            final amt = rawAmt is num
-                ? rawAmt.toDouble()
-                : (double.tryParse(rawAmt?.toString() ?? '') ?? 0.0);
-            if (fromId != null && toId != null && amt > 0.01) {
-              edges.add(DebtEdge(
-                fromUserId: fromId,
-                toUserId: toId,
-                amount: amt,
-              ));
-            }
-          }
-          debtSummary = DebtSimplificationService.fromPairwiseDebts(edges);
-          usedRpc = true;
+    final bool hasCustomMembers = members.any((m) => m['is_custom'] == true);
+    if (expenseIds.isNotEmpty) {
+      List<dynamic> participantsRes;
+      if (rpcParticipantsRes != null) {
+        participantsRes = rpcParticipantsRes;
+      } else {
+        try {
+          participantsRes = await _supabase
+              .from('expense_participants')
+              .select(
+                  'expense_id, user_id, custom_friend_id, share_amount, paid_amount, settled')
+              .inFilter('expense_id', expenseIds);
+        } catch (_) {
+          participantsRes = await _supabase
+              .from('expense_participants')
+              .select('expense_id, user_id, share_amount, paid_amount, settled')
+              .inFilter('expense_id', expenseIds);
         }
-      } on PostgrestException catch (e) {
-        if (!e.message.contains('get_group_pairwise_debts')) {
-          LoggerService.warning('get_group_pairwise_debts RPC error: ${e.message}');
-        }
-      } catch (e) {
-        LoggerService.warning('get_group_pairwise_debts RPC fallback: $e');
       }
-    }
-
-    if (!usedRpc && expenseIds.isNotEmpty) {
-      final participantsRes = await _supabase
-          .from('expense_participants')
-          .select('expense_id, user_id, share_amount, paid_amount, settled')
-          .inFilter('expense_id', expenseIds);
 
       final Map<int, List<Map<String, dynamic>>> expenseParticipants = {};
       for (final p in participantsRes) {
-        final expId = p['expense_id'] as int;
-        expenseParticipants.putIfAbsent(expId, () => []).add(p);
+        final row = Map<String, dynamic>.from(p as Map);
+        final uid = row['user_id']?.toString();
+        final cfId = row['custom_friend_id']?.toString();
+        if ((uid == null || uid.isEmpty) && cfId != null && cfId.isNotEmpty) {
+          row['user_id'] = cfId;
+        }
+        final effectiveId = row['user_id']?.toString();
+        if (effectiveId == null || !memberIdSet.contains(effectiveId)) {
+          continue;
+        }
+        final expId = row['expense_id'] as int;
+        expenseParticipants.putIfAbsent(expId, () => []).add(row);
+      }
+
+      // Include locally-tracked custom-friend participations when custom_friend_id
+      // rows aren't present online in expense_participants.
+      if (hasCustomMembers) {
+        final expIdSet = expenseIds.toSet();
+        for (final m in members) {
+          if (m['is_custom'] != true) continue;
+          final cfId = m['user_id'] as String;
+          final localExps = await CustomFriendBalanceService.getExpenses(cfId);
+          for (final le in localExps) {
+            final eid = (le['expense_id'] as num?)?.toInt();
+            if (eid == null || !expIdSet.contains(eid)) continue;
+            final list = expenseParticipants.putIfAbsent(eid, () => []);
+            if (list.any((p) => p['user_id']?.toString() == cfId)) continue;
+            final share = (le['friend_share'] as num?)?.toDouble() ?? 0.0;
+            final paid = (le['paid_amount'] as num?)?.toDouble() ?? 0.0;
+            list.add({
+              'expense_id': eid,
+              'user_id': cfId,
+              'share_amount': share,
+              'paid_amount': paid,
+              'settled': false,
+            });
+          }
+        }
       }
 
       List<Map<String, dynamic>> groupPayments = [];
@@ -511,7 +575,7 @@ class GroupProvider with ChangeNotifier {
         try {
           final paymentsRes = await _supabase
               .from('payments')
-              .select('from_user_id, to_user_id, amount, notes')
+              .select('from_user_id, to_user_id, amount, currency, notes')
               .inFilter('from_user_id', memberIds)
               .inFilter('to_user_id', memberIds);
           groupPayments = List<Map<String, dynamic>>.from(paymentsRes);
@@ -524,27 +588,78 @@ class GroupProvider with ChangeNotifier {
         expenses: List<Map<String, dynamic>>.from(expensesRes),
         expenseParticipants: expenseParticipants,
         groupPayments: groupPayments,
+        preferredCurrency: CurrencyProvider.homeCode,
       );
     }
 
+    // Per member: every currency's net with you, plus the legacy
+    // {youOwe, youAreOwed} pair in that member's headline currency.
+    final Map<String, Map<String, double>> memberNets = {};
+    final Map<String, String> memberBalanceCurrency = {};
     if (userId != null) {
       for (final m in members) {
         final memberId = m['user_id'] as String;
         if (memberId == userId) continue;
 
-        double youOwe = 0.0;
-        double youAreOwed = 0.0;
+        final nets = <String, double>{};
         for (final edge in debtSummary.pairwiseDebts) {
           if (edge.fromUserId == userId && edge.toUserId == memberId) {
-            youOwe = edge.amount;
+            CurrencyBalances.add(nets, edge.currency, -edge.amount);
           } else if (edge.fromUserId == memberId && edge.toUserId == userId) {
-            youAreOwed = edge.amount;
+            CurrencyBalances.add(nets, edge.currency, edge.amount);
           }
         }
-        memberBalances[memberId] = {
-          'youOwe': youOwe,
-          'youAreOwed': youAreOwed,
-        };
+        final clean = CurrencyBalances.cleaned(nets);
+        final primary =
+            CurrencyBalances.primary(clean, CurrencyProvider.homeCode);
+        memberNets[memberId] = clean;
+        memberBalanceCurrency[memberId] = primary;
+        memberBalances[memberId] = CurrencyBalances.owePair(clean[primary] ?? 0.0);
+      }
+    }
+
+    final Map<String, double> paidByMember = {};
+    if (expenseIds.isNotEmpty) {
+      try {
+        // Only the headline currency: amounts in different currencies
+        // cannot be added into one breakdown.
+        final chartCurrency = debtSummary.primaryCurrency.isNotEmpty
+            ? debtSummary.primaryCurrency
+            : CurrencyProvider.homeCode;
+        final nonSettlementExpIds = expensesRes
+            .where((e) => !Expense.isSettlementRecord(e))
+            .where((e) =>
+                (e['currency']?.toString() ?? chartCurrency) == chartCurrency)
+            .map((e) => e['id'] as int)
+            .toList();
+        if (nonSettlementExpIds.isNotEmpty) {
+          List<dynamic> pRows;
+          try {
+            pRows = await _supabase
+                .from('expense_participants')
+                .select('user_id, custom_friend_id, paid_amount')
+                .inFilter('expense_id', nonSettlementExpIds);
+          } catch (_) {
+            pRows = await _supabase
+                .from('expense_participants')
+                .select('user_id, paid_amount')
+                .inFilter('expense_id', nonSettlementExpIds);
+          }
+          for (final r in pRows) {
+            final uid = (r['user_id']?.toString().isNotEmpty == true)
+                ? r['user_id'].toString()
+                : r['custom_friend_id']?.toString();
+            if (uid == null || uid.isEmpty) continue;
+            final paid = (r['paid_amount'] is num)
+                ? (r['paid_amount'] as num).toDouble()
+                : (double.tryParse(r['paid_amount']?.toString() ?? '') ?? 0.0);
+            if (paid > 0) {
+              paidByMember[uid] = (paidByMember[uid] ?? 0.0) + paid;
+            }
+          }
+        }
+      } catch (e) {
+        LoggerService.warning('Could not compute group paidByMember: $e');
       }
     }
 
@@ -555,7 +670,10 @@ class GroupProvider with ChangeNotifier {
       'members': members,
       'activities': activities,
       'memberBalances': memberBalances,
+      'memberNets': memberNets,
+      'memberBalanceCurrency': memberBalanceCurrency,
       'debtSummary': debtSummary,
+      'paidByMember': paidByMember,
     };
   }
 
@@ -635,7 +753,19 @@ class GroupProvider with ChangeNotifier {
 
   StreamSubscription<String>? _realtimeSub;
 
+  StreamSubscription<String?>? _sessionSub;
+
+  /// Drops everything belonging to the previous account.
+  void _resetForNewUser() {
+    _groups = [];
+    _hasFetched = false;
+    _error = null;
+    notifyListeners();
+  }
+
   GroupProvider() {
+    _sessionSub =
+        SessionService.instance.userChanged.listen((_) => _resetForNewUser());
     _realtimeSub = RealtimeService.instance.changes.listen((table) {
       if (const {'groups', 'group_members', 'expenses'}.contains(table)) {
         fetchGroups(force: true);
@@ -646,6 +776,7 @@ class GroupProvider with ChangeNotifier {
   @override
   void dispose() {
     _realtimeSub?.cancel();
+    _sessionSub?.cancel();
     super.dispose();
   }
 }

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shaire/theme/theme.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/currency_provider.dart';
@@ -9,13 +8,17 @@ import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../providers/user_provider.dart';
+import '../services/app_update_service.dart';
 import '../services/data_cache.dart';
+import '../services/custom_friend_balance_service.dart';
 import '../services/data_export_service.dart';
-import '../services/realtime_service.dart';
+import '../services/logger_service.dart';
+import '../services/session_service.dart';
+import '../widgets/update_dialog.dart';
 import 'edit_profile_screen.dart';
 import 'edit_payment_info_screen.dart';
 import 'logs_screen.dart';
-import 'logs_screen.dart';
+import '../services/friendly_error.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -104,7 +107,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _buildProfileInfo(userData),
         const SizedBox(height: 24),
         _buildPaymentInfo(context, userData),
-        const SizedBox(height: 40), // Add space at the bottom
+        const SizedBox(height: 100), // Clear bottom navbar & FAB notch
       ],
     );
   }
@@ -290,19 +293,39 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _isExporting = false;
   bool _isResetting = false;
+  bool _isCheckingUpdate = false;
+
+  Future<void> _checkForUpdates() async {
+    if (_isCheckingUpdate) return;
+    setState(() => _isCheckingUpdate = true);
+    try {
+      final info = await AppUpdateService.checkForUpdate(
+        respectCooldownAndSkip: false,
+      );
+      if (!mounted) return;
+      if (info != null) {
+        await showAppUpdateDialog(context, info);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('You are on the latest version.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isCheckingUpdate = false);
+    }
+  }
 
   Future<void> _signOut(BuildContext context) async {
     try {
-      await Supabase.instance.client.auth.signOut();
-      DataCache.instance.reset();
-      await RealtimeService.instance.stop();
+      // SessionService clears every account-scoped cache and provider.
+      await SessionService.instance.signOut();
       if (context.mounted) {
         Navigator.pushNamedAndRemoveUntil(context, '/', (route) => false);
       }
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error signing out: $e')),
+          SnackBar(content: Text('Error signing out: ${friendlyError(e)}')),
         );
       }
     }
@@ -360,7 +383,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Export failed: $e')),
+          SnackBar(content: Text('Export failed: ${friendlyError(e)}')),
         );
       }
     } finally {
@@ -382,7 +405,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'This permanently deletes all your expenses, settlements, friends, name-only friends, and group memberships. Your login account will remain active.',
+                  'This permanently deletes your private expenses, name-only friends, and notifications. Expenses and settlements you share with other people are kept, because they are part of their balances. You stay in groups and friendships that still have shared expenses. Your login account remains active.',
                 ),
                 const SizedBox(height: 14),
                 TextField(
@@ -418,46 +441,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirmed != true || !mounted) return;
     setState(() => _isResetting = true);
 
+    int keptShared = 0;
     try {
       final client = Supabase.instance.client;
       final uid = client.auth.currentUser?.id;
       if (uid == null) throw Exception('Not signed in');
 
-      bool rpcDone = false;
+      // Server-side only: the function deletes nothing that other people's
+      // balances depend on. There is deliberately no client fallback (the
+      // old one deleted shared expenses and other people's settlements).
+      final dynamic raw;
       try {
-        await client.rpc('reset_user_account_data');
-        rpcDone = true;
+        raw = await client.rpc('reset_user_account_data');
       } on PostgrestException catch (e) {
-        if (!e.message.contains('reset_user_account_data')) rethrow;
+        if (e.code == 'PGRST202' ||
+            e.message.contains('reset_user_account_data')) {
+          throw Exception(
+              'Account reset needs the latest database update. Nothing was deleted.');
+        }
+        rethrow;
       }
+      final summary =
+          raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+      keptShared = (summary['kept_shared_expenses'] as num?)?.toInt() ?? 0;
 
-      if (!rpcDone) {
-        await client.from('expense_participants').delete().eq('user_id', uid);
-        await client.from('expenses').delete().eq('created_by', uid);
-        await client
-            .from('payments')
-            .delete()
-            .or('from_user_id.eq.$uid,to_user_id.eq.$uid');
-        await client
-            .from('friendships')
-            .delete()
-            .or('user_id_1.eq.$uid,user_id_2.eq.$uid');
-        await client.from('custom_friends').delete().eq('user_id', uid);
-        await client.from('group_members').delete().eq('user_id', uid);
-        await client.from('notifications').delete().eq('user_id', uid);
-      }
-
-      // Clear local caches & custom-friend storage
-      final prefs = await SharedPreferences.getInstance();
-      final keysToRemove = prefs
-          .getKeys()
-          .where((k) =>
-              k == 'hiddenActivityIds' ||
-              k == 'expense_draft' ||
-              k.startsWith('custom_friend_'))
-          .toList();
-      for (final k in keysToRemove) {
-        await prefs.remove(k);
+      // Local copies: this account's caches, plus the on-device history of
+      // the name-only friends the server just removed.
+      await SessionService.clearUserScopedStorage();
+      final deletedCustomIds = (summary['deleted_custom_friend_ids'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const <String>[];
+      for (final cid in deletedCustomIds) {
+        await CustomFriendBalanceService.clearFriendData(cid);
       }
 
       DataCache.instance.reset();
@@ -478,13 +494,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       HapticFeedback.mediumImpact();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Account data has been reset')),
+        SnackBar(
+          content: Text(keptShared > 0
+              ? 'Account reset. $keptShared shared expense${keptShared == 1 ? ' was' : 's were'} kept because other people are part of them.'
+              : 'Account data has been reset'),
+        ),
       );
       Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Reset failed: $e')),
+          SnackBar(content: Text('Reset failed: ${friendlyError(e)}')),
         );
       }
     } finally {
@@ -536,6 +556,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 trailing: PopupMenuButton<String>(
                   onSelected: (String currency) {
                     currencyProvider.setCurrency(currency);
+                    // Persist it, otherwise the next profile refresh
+                    // switches back to the saved currency.
+                    Provider.of<UserProvider>(context, listen: false)
+                        .updateUserProfile({'currency': currency}).catchError(
+                            (e) => LoggerService.warning(
+                                'Could not save currency: $e'));
                   },
                   itemBuilder: (BuildContext context) {
                     return CurrencyProvider.availableCurrencies.entries
@@ -557,18 +583,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               children: [
                 ListTile(
-            leading: const Icon(Icons.history),
-            title: const Text('Activity & App Logs'),
-            subtitle: const Text('View edit history and app diagnostics'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const LogsScreen()),
-              );
-            },
-          ),
-          ListTile(
+                  leading: const Icon(Icons.system_update_outlined),
+                  title: const Text('Check for Updates'),
+                  subtitle: const Text('Download latest release from GitHub'),
+                  trailing: _isCheckingUpdate
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.chevron_right),
+                  onTap: _isCheckingUpdate ? null : _checkForUpdates,
+                ),
+                ListTile(
             leading: const Icon(Icons.history),
             title: const Text('Activity & App Logs'),
             subtitle: const Text('View edit history and app diagnostics'),

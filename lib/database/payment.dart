@@ -184,11 +184,20 @@ class PaymentService {
         'Payment recorded: $fromUserId -> $toUserId ($amount $currency)');
   }
 
-  /// Delete a payment by ID
+  /// Delete a payment by ID, returning true only if a row was actually deleted.
   Future<bool> deletePayment(int id) async {
     try {
-      await supabase.from('payments').delete().eq('id', id);
-      LoggerService.info('Payment deleted successfully');
+      final deleted = await supabase
+          .from('payments')
+          .delete()
+          .eq('id', id)
+          .select('id');
+      if (deleted.isEmpty) {
+        LoggerService.warning(
+            'Payment $id delete matched 0 rows (check DELETE RLS policy on payments)');
+        return false;
+      }
+      LoggerService.info('Payment $id deleted successfully');
       return true;
     } catch (error) {
       LoggerService.error('Error deleting payment: $error');

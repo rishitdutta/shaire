@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 import '../services/logger_service.dart';
+import '../models/expense_category.dart';
 
 class Expense {
   final int id;
@@ -13,6 +14,9 @@ class Expense {
   final int? categoryId;
   final String? receiptImageUrl;
   final String splitType;
+
+  /// 'expense' or 'settlement'; null when the database predates the column.
+  final String? kind;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -27,6 +31,7 @@ class Expense {
     this.categoryId,
     this.receiptImageUrl,
     required this.splitType,
+    this.kind,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -44,6 +49,7 @@ class Expense {
       categoryId: json['category_id'],
       receiptImageUrl: json['receipt_image_url'],
       splitType: json['split_type'] ?? 'equal',
+      kind: json['kind']?.toString(),
       createdAt: json['created_at'] != null
           ? DateTime.parse(json['created_at'])
           : DateTime.now(),
@@ -65,6 +71,7 @@ class Expense {
       'category_id': categoryId,
       'receipt_image_url': receiptImageUrl,
       'split_type': splitType,
+      if (kind != null) 'kind': kind,
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),
     };
@@ -73,27 +80,26 @@ class Expense {
   // Helper method to format the date in a human-readable way
   String get formattedDate => DateFormat('MMM dd, yyyy').format(date);
 
-  // Helper method to get category name
-  String get categoryName {
-    switch (categoryId) {
-      case 1:
-        return 'Food & Drinks';
-      case 2:
-        return 'Transportation';
-      case 3:
-        return 'Entertainment';
-      case 4:
-        return 'Shopping';
-      case 5:
-        return 'Utilities';
-      case 6:
-        return 'Rent';
-      case 7:
-        return 'Other';
-      default:
-        return 'Other';
-    }
+  static const String kindExpense = 'expense';
+  static const String kindSettlement = 'settlement';
+
+  /// Whether this expense records a settle-up payment.
+  bool get isSettlement => isSettlementRecord(toJson());
+
+  /// Settlements carry `kind = 'settlement'` (see
+  /// `database/migrations/20261209_settlement_kind_and_balances.sql`). Rows
+  /// from a database without that column fall back to the old markers: the
+  /// `'settlement'` split type or the "Settlement — " description prefix.
+  static bool isSettlementRecord(Map<String, dynamic> row) {
+    final kind = row['kind']?.toString();
+    if (kind != null && kind.isNotEmpty) return kind == kindSettlement;
+    final split = row['split_type']?.toString();
+    final desc = row['description']?.toString() ?? '';
+    return split == 'settlement' || desc.startsWith('Settlement — ');
   }
+
+  // Helper method to get category name
+  String get categoryName => ExpenseCategory.fromId(categoryId).label;
 }
 
 class ExpenseService {

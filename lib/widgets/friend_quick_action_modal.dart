@@ -8,6 +8,7 @@ import '../services/quick_expense_service.dart';
 import '../services/quick_tags_service.dart';
 import '../theme/theme.dart';
 import 'edit_tags_dialog.dart';
+import '../services/friendly_error.dart';
 
 class FriendQuickActionModal extends StatefulWidget {
   final Map<String, dynamic> friend;
@@ -213,7 +214,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error recording expense: $e'),
+            content: Text('Error recording expense: ${friendlyError(e)}'),
             backgroundColor: AppSemanticColors.negativeFill,
           ),
         );

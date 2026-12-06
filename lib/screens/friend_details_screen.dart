@@ -8,15 +8,19 @@ import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../database/expense.dart';
 import '../database/notifications.dart' as app_notif;
-import '../database/notifications.dart' as app_notif;
 import '../database/payment.dart';
 import '../services/custom_friend_balance_service.dart';
 import '../theme/theme.dart';
 import '../widgets/loading_spinner.dart';
 import '../widgets/link_friend_dialog.dart';
 import '../widgets/friend_quick_action_modal.dart';
+import '../widgets/paid_breakdown_pie_card.dart';
+import '../services/custom_friend_identity.dart';
+import '../services/expense_write_service.dart';
+import 'package:uuid/uuid.dart';
 import 'add_expense_screen.dart';
 import 'expense_details_screen.dart';
+import '../services/friendly_error.dart';
 
 class FriendDetailsScreen extends StatefulWidget {
   final dynamic friendId;
@@ -39,6 +43,10 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
   double _youOwe = 0.0;
   double _youAreOwed = 0.0;
   double _netBalance = 0.0;
+
+  /// Currency of the headline balance above; [_nets] has every currency.
+  String _balanceCurrency = CurrencyProvider.homeCode;
+  Map<String, double> _nets = const {};
 
   late TabController _tabController;
   String? _currentUserId;
@@ -96,6 +104,9 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         _netBalance = data['netBalance'] ?? 0.0;
         _youAreOwed = data['youAreOwed'] ?? 0.0;
         _youOwe = data['youOwe'] ?? 0.0;
+        _balanceCurrency =
+            (data['currency'] as String?) ?? CurrencyProvider.homeCode;
+        _nets = Map<String, double>.from(data['nets'] ?? const {});
         _error = false;
         _errorMsg = null;
       });
@@ -174,7 +185,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
           setState(() => _loading = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Failed to delete friend: $e'),
+              content: Text('Failed to delete friend: ${friendlyError(e)}'),
               backgroundColor: AppSemanticColors.negativeFill,
             ),
           );
@@ -232,7 +243,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
       id: (expId is int) ? expId : 0,
       description: exp['description'] ?? 'Expense',
       totalAmount: (exp['amount'] as num?)?.toDouble() ?? 0.0,
-      currency: currencyProvider.currencyCode,
+      currency: exp['currency']?.toString() ?? currencyProvider.currencyCode,
       date: exp['date'] is DateTime ? exp['date'] : DateTime.now(),
       createdBy: '',
       splitType: 'equal',
@@ -252,13 +263,38 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     final rawId = exp['expense_id'] ?? exp['id'];
     final int? expId =
         rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
-    if (expId == null || expId <= 0) return;
+    final rawPaymentId = exp['payment_id'];
+    final int? paymentId = rawPaymentId is int
+        ? rawPaymentId
+        : int.tryParse(rawPaymentId?.toString() ?? '');
+    final isLocalCustomSettlement =
+        exp['is_settlement'] == true && (expId == null || expId <= 0) && paymentId == null;
 
-    final desc = (exp['description'] ?? 'this expense').toString();
+    if ((expId == null || expId <= 0) &&
+        paymentId == null &&
+        !isLocalCustomSettlement) {
+      return;
+    }
+
+    // Only the payer may delete a recorded payment: deleting "they paid you"
+    // would erase money you received (enforced by the database too).
+    if (paymentId != null &&
+        ((exp['you_paid'] as num?)?.toDouble() ?? 0.0) <= 0.0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text(
+            'Only the person who paid can delete this settlement. Ask them to remove it.'),
+      ));
+      return;
+    }
+
+    final isSettlement = exp['is_settlement'] == true ||
+        exp['is_settlement_expense'] == true ||
+        paymentId != null;
+    final desc = (exp['description'] ?? (isSettlement ? 'this settlement' : 'this expense')).toString();
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete Expense'),
+        title: Text(isSettlement ? 'Delete Settlement' : 'Delete Expense'),
         content: Text(
             'Delete "$desc"? This will remove it from all balances.'),
         actions: [
@@ -280,7 +316,20 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     if (confirm != true || !mounted) return;
     setState(() => _loading = true);
     final expProvider = Provider.of<ExpenseProvider>(context, listen: false);
-    final ok = await expProvider.deleteExpense(expId);
+    bool ok = false;
+    if (paymentId != null) {
+      ok = await PaymentService().deletePayment(paymentId);
+    } else if (expId != null && expId > 0) {
+      ok = await expProvider.deleteExpense(expId);
+    } else if (isLocalCustomSettlement) {
+      ok = await CustomFriendBalanceService.removeSettlement(
+        customFriendId: widget.friendId.toString(),
+        dateIso: (exp['date_iso'] ?? '').toString(),
+        amount: (exp['amount'] as num?)?.toDouble() ?? 0.0,
+        paidByYou: ((exp['you_paid'] as num?)?.toDouble() ?? 0.0) > 0.0,
+      );
+    }
+
     if (ok && mounted) {
       await expProvider.fetchUserOverallBalances(force: true);
       if (mounted) {
@@ -290,13 +339,21 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
       await _loadFriendDetails();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Expense deleted')),
+          SnackBar(
+              content:
+                  Text(isSettlement ? 'Settlement deleted' : 'Expense deleted')),
         );
       }
     } else if (mounted) {
       setState(() => _loading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not delete expense')),
+        SnackBar(
+          content: Text(
+            isSettlement
+                ? 'Could not delete settlement (blocked by database permissions/RLS).'
+                : (expProvider.lastDeleteError ?? 'Could not delete expense'),
+          ),
+        ),
       );
     }
   }
@@ -395,7 +452,10 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
 
   void _showExpenseContextMenu(Map<String, dynamic> exp) {
     final expId = _extractExpenseId(exp);
-    if (expId == null || expId <= 0) return;
+    final hasPaymentId = exp['payment_id'] != null;
+    final isSettlement =
+        exp['is_settlement'] == true || exp['is_settlement_expense'] == true;
+    if ((expId == null || expId <= 0) && !hasPaymentId && !isSettlement) return;
     showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
@@ -410,14 +470,15 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
-            ListTile(
-              leading: const Icon(Icons.check_box_outlined),
-              title: const Text('Select'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _enterSelectionMode(expId);
-              },
-            ),
+            if (expId != null && expId > 0 && !isSettlement)
+              ListTile(
+                leading: const Icon(Icons.check_box_outlined),
+                title: const Text('Select'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _enterSelectionMode(expId);
+                },
+              ),
             ListTile(
               leading: Icon(Icons.delete_outline,
                   color: AppSemanticColors.negative(context)),
@@ -437,12 +498,260 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     );
   }
 
+  String _formatDateHeader(DateTime date) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    final d = DateTime(date.year, date.month, date.day);
+    if (d == today) return 'Today';
+    if (d == yesterday) return 'Yesterday';
+    return DateFormat('MMM d, yyyy').format(date);
+  }
+
+  Widget _buildGroupedTransactionsList(
+    BuildContext context,
+    CurrencyProvider currencyProvider,
+    Color primaryColor,
+  ) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final List<Widget> children = [];
+    String? currentHeader;
+
+    for (final exp in _expenses) {
+      final dt = exp['date'] is DateTime
+          ? (exp['date'] as DateTime).toLocal()
+          : DateTime.now();
+      final header = _formatDateHeader(dt);
+      if (header != currentHeader) {
+        currentHeader = header;
+        children.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Text(
+              header,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.bold,
+                color: colorScheme.primary,
+              ),
+            ),
+          ),
+        );
+      }
+
+      final isSettlement =
+          exp['is_settlement'] == true || exp['is_settlement_expense'] == true;
+      final youPaid = (exp['you_paid'] as num?)?.toDouble() ?? 0.0;
+      final friendPaid = (exp['friend_paid'] as num?)?.toDouble() ?? 0.0;
+      final netImpact = (exp['net_impact'] as num?)?.toDouble() ?? 0.0;
+      final groupName = exp['group_name']?.toString();
+      final expId = _extractExpenseId(exp);
+      final canSelect = !isSettlement && expId != null && expId > 0;
+
+      final Color? cardTint = isSettlement
+          ? colorScheme.tertiaryContainer.withValues(alpha: 0.32)
+          : null;
+      final Color payerColor;
+      if (isSettlement) {
+        payerColor = colorScheme.tertiary;
+      } else if (youPaid > 0.01 && friendPaid <= 0.01) {
+        payerColor = AppSemanticColors.positive(context);
+      } else if (friendPaid > 0.01 && youPaid <= 0.01) {
+        payerColor = AppSemanticColors.negative(context);
+      } else {
+        payerColor = colorScheme.onSurfaceVariant;
+      }
+
+      children.add(
+        Card(
+          color: cardTint,
+          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: ListTile(
+            onTap: () {
+              if (_selectionMode && canSelect) {
+                setState(() {
+                  if (_selectedExpenseIds.contains(expId)) {
+                    _selectedExpenseIds.remove(expId);
+                  } else {
+                    _selectedExpenseIds.add(expId);
+                  }
+                });
+                return;
+              }
+              if (isSettlement) {
+                _showExpenseContextMenu(exp);
+              } else {
+                _openExpenseDetails(exp);
+              }
+            },
+            onLongPress: () {
+              HapticFeedback.lightImpact();
+              if (_selectionMode && canSelect) {
+                setState(() {
+                  if (_selectedExpenseIds.contains(expId)) {
+                    _selectedExpenseIds.remove(expId);
+                  } else {
+                    _selectedExpenseIds.add(expId);
+                  }
+                });
+              } else {
+                _showExpenseContextMenu(exp);
+              }
+            },
+            leading: (_selectionMode && canSelect)
+                ? Checkbox(
+                    value: _selectedExpenseIds.contains(expId),
+                    onChanged: (val) {
+                      setState(() {
+                        if (val == true) {
+                          _selectedExpenseIds.add(expId);
+                        } else {
+                          _selectedExpenseIds.remove(expId);
+                        }
+                      });
+                    },
+                  )
+                : CircleAvatar(
+                    backgroundColor: isSettlement
+                        ? colorScheme.tertiary.withValues(alpha: 0.16)
+                        : payerColor.withValues(alpha: 0.12),
+                    child: Icon(
+                      isSettlement ? Icons.handshake : Icons.receipt,
+                      color: isSettlement ? colorScheme.tertiary : payerColor,
+                    ),
+                  ),
+            title: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    (exp['description'] ?? 'Expense').toString(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                if (isSettlement)
+                  Container(
+                    margin: const EdgeInsets.only(left: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: colorScheme.tertiary.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Settlement',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.tertiary,
+                      ),
+                    ),
+                  )
+                else if (groupName != null && groupName.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(left: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: colorScheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      groupName,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.onSecondaryContainer,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(DateFormat('h:mm a').format(dt)),
+                Container(
+                  margin: const EdgeInsets.only(top: 2, right: 10),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: payerColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    'Paid by ${exp['payer_name'] ?? exp['creator_name'] ?? 'Unknown'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: payerColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            trailing: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  currencyProvider.formatIn(
+                      (exp['amount'] as num).toDouble(), exp['currency']),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                if (isSettlement)
+                  Text(
+                    netImpact >= 0 ? 'You paid' : 'They paid',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.tertiary,
+                    ),
+                  )
+                else if (netImpact.abs() > 0.01)
+                  Text(
+                    netImpact > 0
+                        ? '+${currencyProvider.formatIn(netImpact, exp['currency'])}'
+                        : '-${currencyProvider.formatIn(-netImpact, exp['currency'])}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: netImpact > 0
+                          ? AppSemanticColors.positive(context)
+                          : AppSemanticColors.negative(context),
+                    ),
+                  )
+                else
+                  Text(
+                    'Your share: ${currencyProvider.formatIn((exp['your_share'] as num).toDouble(), exp['currency'])}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+              ],
+            ),
+            isThreeLine: true,
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: children,
+    );
+  }
+
   Future<void> _sendReminder() async {
     final currencyProvider =
         Provider.of<CurrencyProvider>(context, listen: false);
     final recipientId =
         (_friendProfile?['linked_user_id'] ?? widget.friendId).toString();
-    final formatted = currencyProvider.format(_youAreOwed);
+    final formatted = currencyProvider.formatIn(_youAreOwed, _balanceCurrency);
     final res = await app_notif.NotificationService().sendSettlementReminder(
       toUserId: recipientId,
       amountOwed: _youAreOwed,
@@ -485,29 +794,22 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         youOwe: _youOwe,
         youAreOwed: _youAreOwed,
         friendName: friendName,
-        currencySymbol: currencyProvider.currencySymbol,
+        currencySymbol: CurrencyProvider.symbolFor(_balanceCurrency),
       ),
     );
     if (record == null || record.amount <= 0 || !mounted) return;
 
     setState(() => _loading = true);
     try {
-      if (_isCustomFriend && !_isLinked) {
-        // Local-only friend: adjust the tracked balance AND leave a visible
-        // "settlement" entry in the history — previously nothing showed.
-        await CustomFriendBalanceService.recordSettlement(
-          customFriendId: widget.friendId.toString(),
-          friendName: friendName,
-          amount: record.amount,
-          youPaid: record.youPaid,
-          note: record.note,
-        );
-      } else {
-        final fromId =
-            record.youPaid ? _currentUserId! : widget.friendId.toString();
-        final toId =
-            record.youPaid ? widget.friendId.toString() : _currentUserId!;
-
+      {
+        // Name-only friends are stored online too (placeholder profile or
+        // custom_friend_id), so their settlements sync like everyone else's.
+        final isNameOnly = _isCustomFriend && !_isLinked;
+        final friendRef = isNameOnly
+            ? await CustomFriendIdentity.participantRef(
+                widget.friendId.toString(), friendName.toString())
+            : {'user_id': widget.friendId.toString()};
+        final meRef = {'user_id': _currentUserId!};
         // 1. Record settlement as an expense + participants so it appears
         //    in all expense lists, supports delete/multi-select, and stays in
         //    sync across Home, Friend, and Group screens.
@@ -520,51 +822,47 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         final desc = record.youPaid
             ? 'Settlement — You paid $friendName$noteSuffix'
             : 'Settlement — $friendName paid you$noteSuffix';
-        final expRow = await client
-            .from('expenses')
-            .insert({
-              'description': desc,
-              'total_amount': record.amount,
-              'currency': currencyProvider.currencyCode,
-              'date': now,
-              'created_by': _currentUserId!,
-              'split_type': 'settlement',
-              'category_id': 7,
-              'created_at': now,
-              'updated_at': now,
-            })
-            .select('id')
-            .single();
-        final expId = expRow['id'] as int;
-        await client.from('expense_participants').insert([
-          {
-            'expense_id': expId,
-            'user_id': fromId,
-            'share_amount': 0.0,
-            'paid_amount': record.amount,
-            'settled': true,
+        // Expense + both participant rows in one transaction.
+        final expId = await ExpenseWriteService.save(
+          expense: {
+            'description': desc,
+            'total_amount': record.amount,
+            // Settle in the currency of the balance being settled.
+            'currency': _balanceCurrency,
+            'date': now,
+            'split_type': 'exact',
+            'kind': 'settlement',
+            'category_id': 7,
           },
-          {
-            'expense_id': expId,
-            'user_id': toId,
-            'share_amount': record.amount,
-            'paid_amount': 0.0,
-            'settled': true,
-          },
-        ]);
+          participants: [
+            {
+              ...(record.youPaid ? meRef : friendRef),
+              'share_amount': 0.0,
+              'paid_amount': record.amount,
+              'settled': true,
+            },
+            {
+              ...(record.youPaid ? friendRef : meRef),
+              'share_amount': record.amount,
+              'paid_amount': 0.0,
+              'settled': true,
+            },
+          ],
+          clientId: const Uuid().v4(),
+        );
         final actorName =
             app_notif.NotificationService.currentUserDisplayName(client);
         final recipientId = widget.friendId.toString();
-        await app_notif.NotificationService().notifyUsersBatch(
-          recipientUserIds: [recipientId],
-          type: 'payment_recorded',
-          relatedEntityId: expId,
-          relatedEntityType: 'expense',
-          contentBuilder: (_) =>
-              '$actorName recorded a settlement of ${currencyProvider.format(record.amount)}',
-        );
-
-
+        if (!isNameOnly) {
+          await app_notif.NotificationService().notifyUsersBatch(
+            recipientUserIds: [recipientId],
+            type: 'payment_recorded',
+            relatedEntityId: expId,
+            relatedEntityType: 'expense',
+            contentBuilder: (_) =>
+                '$actorName recorded a settlement of ${currencyProvider.formatIn(record.amount, _balanceCurrency)}',
+          );
+        }
       }
 
       // Keep the friends list rows and home screen balance in sync.
@@ -582,9 +880,9 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
       }
 
       HapticFeedback.mediumImpact();
-      HapticFeedback.mediumImpact();
       if (!mounted) return;
-      final amountText = currencyProvider.format(record.amount);
+      final amountText =
+          currencyProvider.formatIn(record.amount, _balanceCurrency);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppSemanticColors.positiveFill,
@@ -732,7 +1030,8 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                         ),
                       ),
                       Text(
-                        currencyProvider.format(_netBalance.abs()),
+                        currencyProvider.formatIn(
+                            _netBalance.abs(), _balanceCurrency),
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 18,
@@ -743,36 +1042,74 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      ElevatedButton.icon(
-                        onPressed: _openQuickExpense,
-                        icon: const Icon(Icons.bolt, size: 18),
-                        label: const Text('Quick Expense'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: primaryColor,
-                          foregroundColor: onPrimaryColor,
+                  if (currencyProvider
+                      .otherCurrenciesLabel(_nets, _balanceCurrency)
+                      .isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          'Also: ${currencyProvider.otherCurrenciesLabel(_nets, _balanceCurrency)}',
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
-                      if (_netBalance != 0)
-                        OutlinedButton.icon(
-                          onPressed: _settleUp,
-                          icon: const Icon(Icons.handshake, size: 18),
-                          label: const Text('Settle Up'),
-                        ),
-                      if (_youAreOwed > 0 && (!_isCustomFriend || _isLinked))
-                        OutlinedButton.icon(
-                          onPressed: _sendReminder,
-                          icon: const Icon(Icons.notifications_active_outlined,
-                              size: 18),
-                          label: const Text('Remind'),
-                        ),
-                    ],
+                    ),
+                  const SizedBox(height: 16),
+                  // One primary action: settle when there is a balance,
+                  // otherwise add an expense. The rest are quiet text actions.
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed:
+                          _netBalance != 0 ? _settleUp : _openQuickExpense,
+                      icon: Icon(
+                          _netBalance != 0 ? Icons.handshake : Icons.bolt,
+                          size: 18),
+                      label: Text(
+                          _netBalance != 0 ? 'Settle up' : 'Add quick expense'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: primaryColor,
+                        foregroundColor: onPrimaryColor,
+                        minimumSize: const Size.fromHeight(46),
+                      ),
+                    ),
                   ),
+                  if (_netBalance != 0 ||
+                      (_youAreOwed > 0 && (!_isCustomFriend || _isLinked)))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (_netBalance != 0)
+                            TextButton.icon(
+                              onPressed: _openQuickExpense,
+                              icon: const Icon(Icons.bolt, size: 18),
+                              label: const Text('Quick expense'),
+                            ),
+                          if (_netBalance != 0 &&
+                              _youAreOwed > 0 &&
+                              (!_isCustomFriend || _isLinked))
+                            SizedBox(
+                              height: 16,
+                              child: VerticalDivider(
+                                width: 16,
+                                color: theme.colorScheme.outlineVariant,
+                              ),
+                            ),
+                          if (_youAreOwed > 0 &&
+                              (!_isCustomFriend || _isLinked))
+                            TextButton.icon(
+                              onPressed: _sendReminder,
+                              icon: const Icon(
+                                  Icons.notifications_active_outlined,
+                                  size: 18),
+                              label: const Text('Remind'),
+                            ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -788,114 +1125,10 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                     ? const Center(child: Text('No shared expenses found'))
                     : RefreshIndicator(
                         onRefresh: _loadFriendDetails,
-                        child: ListView.builder(
-                          itemCount: _expenses.length,
-                          itemBuilder: (_, i) {
-                            final exp = _expenses[i];
-                            return Card(
-                              margin: const EdgeInsets.symmetric(
-                                  horizontal: 16, vertical: 4),
-                              child: ListTile(
-                                onTap: exp['is_settlement'] == true
-                                    ? null
-                                    : () {
-                                        final expId = _extractExpenseId(exp);
-                                        if (_selectionMode && expId != null) {
-                                          setState(() {
-                                            if (_selectedExpenseIds
-                                                .contains(expId)) {
-                                              _selectedExpenseIds.remove(expId);
-                                            } else {
-                                              _selectedExpenseIds.add(expId);
-                                            }
-                                          });
-                                          return;
-                                        }
-                                        _openExpenseDetails(exp);
-                                      },
-                                onLongPress: exp['is_settlement'] == true
-                                    ? null
-                                    : () {
-                                        HapticFeedback.lightImpact();
-                                        final expId = _extractExpenseId(exp);
-                                        if (_selectionMode && expId != null) {
-                                          setState(() {
-                                            if (_selectedExpenseIds
-                                                .contains(expId)) {
-                                              _selectedExpenseIds.remove(expId);
-                                            } else {
-                                              _selectedExpenseIds.add(expId);
-                                            }
-                                          });
-                                        } else {
-                                          _showExpenseContextMenu(exp);
-                                        }
-                                      },
-                                leading: (_selectionMode &&
-                                        exp['is_settlement'] != true)
-                                    ? Checkbox(
-                                        value: _selectedExpenseIds
-                                            .contains(_extractExpenseId(exp)),
-                                        onChanged: (val) {
-                                          final expId = _extractExpenseId(exp);
-                                          if (expId == null) return;
-                                          setState(() {
-                                            if (val == true) {
-                                              _selectedExpenseIds.add(expId);
-                                            } else {
-                                              _selectedExpenseIds.remove(expId);
-                                            }
-                                          });
-                                        },
-                                      )
-                                    : CircleAvatar(
-                                  backgroundColor:
-                                      primaryColor.withValues(alpha: 0.1),
-                                  child: Icon(
-                                    (exp['is_settlement'] == true ||
-                                            exp['is_settlement_expense'] == true)
-                                        ? Icons.handshake
-                                        : Icons.receipt,
-                                    color: primaryColor,
-                                  ),
-                                ),
-                                title: Text(
-                                  exp['description'],
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold),
-                                ),
-                                subtitle: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(DateFormat.yMMMd()
-                                        .format(exp['date'] as DateTime)),
-                                    Text('Paid by ${exp['creator_name']}'),
-                                  ],
-                                ),
-                                trailing: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    Text(
-                                      currencyProvider.format(exp['amount']),
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold),
-                                    ),
-                                    Text(
-                                      'Your share: ${currencyProvider.format(exp['your_share'])}',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                isThreeLine: true,
-                              ),
-                            );
-                          },
+                        child: _buildGroupedTransactionsList(
+                          context,
+                          currencyProvider,
+                          primaryColor,
                         ),
                       ),
 
@@ -910,46 +1143,83 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                         style: theme.textTheme.headlineSmall,
                       ),
                       const SizedBox(height: 16),
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Expense Statistics',
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              ListTile(
-                                title: const Text('Total Shared Expenses'),
-                                trailing: Text(
-                                  '${_expenses.length}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                  ),
-                                ),
-                              ),
-                              ListTile(
-                                title: const Text('Total Amount'),
-                                trailing: Text(
-                                  currencyProvider.format(
-                                      _expenses.fold<double>(
-                                          0,
-                                          (sum, exp) =>
-                                              sum + (exp['amount'] as num))),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                  ),
-                                ),
-                              ),
+                      Builder(
+                        builder: (context) {
+                          // One currency only: amounts in different
+                          // currencies cannot be summed.
+                          final nonSettlements = _expenses
+                              .where((e) =>
+                                  e['is_settlement'] != true &&
+                                  e['is_settlement_expense'] != true)
+                              .where((e) =>
+                                  (e['currency'] ?? _balanceCurrency) ==
+                                  _balanceCurrency)
+                              .toList();
+                          String fmt(double v) =>
+                              currencyProvider.formatIn(v, _balanceCurrency);
+                          final totalAmount = nonSettlements.fold<double>(
+                            0.0,
+                            (sum, exp) =>
+                                sum + ((exp['amount'] as num?)?.toDouble() ?? 0.0),
+                          );
+                          final totalYouPaid = nonSettlements.fold<double>(
+                            0.0,
+                            (sum, exp) =>
+                                sum +
+                                ((exp['you_paid'] as num?)?.toDouble() ?? 0.0),
+                          );
+                          final totalFriendPaid = nonSettlements.fold<double>(
+                            0.0,
+                            (sum, exp) =>
+                                sum +
+                                ((exp['friend_paid'] as num?)?.toDouble() ?? 0.0),
+                          );
+                          final totalOthersPaid =
+                              (totalAmount - totalYouPaid - totalFriendPaid)
+                                  .clamp(0.0, double.infinity);
+                          final yourTotalShare = nonSettlements.fold<double>(
+                            0.0,
+                            (sum, exp) =>
+                                sum +
+                                ((exp['your_share'] as num?)?.toDouble() ?? 0.0),
+                          );
+                          final friendTotalShare = nonSettlements.fold<double>(
+                            0.0,
+                            (sum, exp) =>
+                                sum +
+                                ((exp['friend_share'] as num?)?.toDouble() ?? 0.0),
+                          );
+
+                          return PaidBreakdownPieCard(
+                            title: 'Expense Statistics',
+                            totalExpensesCount: nonSettlements.length,
+                            totalAmount: totalAmount,
+                            formatAmount: fmt,
+                            extraRows: [
+                              MapEntry('Your Total Share', fmt(yourTotalShare)),
+                              MapEntry("$friendName's Total Share",
+                                  fmt(friendTotalShare)),
                             ],
-                          ),
-                        ),
+                            slices: [
+                              PaidSlice(
+                                label: 'You paid',
+                                amount: totalYouPaid,
+                                color: AppSemanticColors.positive(context),
+                              ),
+                              PaidSlice(
+                                label: '$friendName paid',
+                                amount: totalFriendPaid,
+                                color: theme.colorScheme.primary,
+                              ),
+                              if (totalOthersPaid > 0.01)
+                                PaidSlice(
+                                  label: 'Others paid',
+                                  amount: totalOthersPaid,
+                                  color: theme.colorScheme.tertiary,
+                                ),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 16),
                       Text(
@@ -1008,12 +1278,40 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                                 subtitle: pDate != null
                                     ? Text(DateFormat.yMMMd().format(pDate))
                                     : null,
-                                trailing: Text(
-                                  currencyProvider.format(pAmt),
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: settlementColor,
-                                  ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      currencyProvider.formatIn(
+                                          pAmt, p['currency']?.toString()),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: settlementColor,
+                                      ),
+                                    ),
+                                    if (p['id'] != null ||
+                                        p['expense_id'] != null)
+                                      IconButton(
+                                        icon: Icon(
+                                          Icons.delete_outline,
+                                          size: 20,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                        tooltip: 'Delete settlement',
+                                        onPressed: () => _confirmDeleteExpense({
+                                          'payment_id': p['id'],
+                                          'expense_id': p['expense_id'],
+                                          'description': p['notes'] ??
+                                              (isPayer
+                                                  ? 'You paid $friendName'
+                                                  : '$friendName paid you'),
+                                          'amount': pAmt,
+                                          'is_settlement': true,
+                                        }),
+                                      ),
+                                  ],
                                 ),
                               );
                             },

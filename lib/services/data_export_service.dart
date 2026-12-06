@@ -73,7 +73,7 @@ class DataExportService {
     int rowCount = 0;
 
     for (final e in expenses) {
-      final type = e.splitType == 'settlement' ? 'Settlement' : 'Expense';
+      final type = e.isSettlement ? 'Settlement' : 'Expense';
       final youPaid = expenseProvider.didCurrentUserPay(e) ? 'Yes' : 'No';
       final groupName =
           e.groupId != null ? (groupNames[e.groupId] ?? 'Group #${e.groupId}') : '';

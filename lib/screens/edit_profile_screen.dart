@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/user_provider.dart';
 import '../theme/theme.dart';
+import '../services/friendly_error.dart';
 
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key});
@@ -69,7 +70,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = 'Error updating profile: ${e.toString()}';
+          _errorMessage = friendlyError(e, fallback: "Couldn't update your profile. Please try again.");
         });
       }
     } finally {

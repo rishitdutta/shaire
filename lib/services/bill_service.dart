@@ -1,130 +1,52 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
-import 'env_config.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'logger_service.dart';
 
+/// Reads receipts into structured bill data.
+///
+/// Scanning runs in the `scan-receipt` Supabase Edge Function
+/// (`supabase/functions/scan-receipt`), which holds the Gemini API key as a
+/// server-side secret. The app never ships that key. If the function is not
+/// deployed, it falls back to the existing backend service.
 class BillService {
-  static String get _defaultGeminiApiKey => EnvConfig.geminiApiKey;
-  final String _apiKey;
+  BillService({SupabaseClient? client}) : _client = client;
 
-  BillService({String? apiKey}) : _apiKey = apiKey ?? _defaultGeminiApiKey;
+  final SupabaseClient? _client;
 
-  static const String _geminiModel = 'gemini-2.5-flash';
+  static const String _functionName = 'scan-receipt';
   static const String _fallbackBaseUrl = 'https://shaire-backend.vercel.app';
 
-  static const String _receiptPrompt = '''
-You are an expert at extracting information from receipts and bills.
-Analyze the provided image and extract the following information:
-- Merchant name (restaurant or store name)
-- Date of purchase (YYYY-MM-DD format)
-- Total amount
-- All items purchased with their individual amounts and types
-
-Return the information in a JSON format with the following structure:
-{
-  "merchant_name": "RESTAURANT NAME",
-  "date": "YYYY-MM-DD",
-  "total_amount": 45.67,
-  "items": [
-    {
-      "description": "Item name",
-      "amount": 12.99,
-      "type": "item"
-    },
-    {
-      "description": "Tax",
-      "amount": 1.99,
-      "type": "tax"
-    },
-    {
-      "description": "Discount",
-      "amount": 2.50,
-      "type": "discount"
-    }
-  ]
-}
-
-For the "type" field, use one of the following values:
-- "item": For regular menu items or products
-- "tax": For tax charges or all other additional fees like service fees
-- "discount": For discounts or promotions (use positive amounts even for discounts)
-
-If you cannot find some information, use null or empty values. Output ONLY valid JSON.
-Ensure the JSON is valid and can be parsed by a computer.
-''';
-
-  /// Extracts structured bill data directly from the image using Google Gemini API.
-  /// Falls back to the backend service if direct API call is unavailable or fails.
   Future<Map<String, dynamic>> extractBillInfo(File imageFile) async {
-    // 1. Try direct Google Gemini API call first for minimal latency
-    if (_apiKey.isNotEmpty) {
-      try {
-        LoggerService.info(
-            'Extracting bill via direct Gemini API ($_geminiModel)...');
-        final bytes = await imageFile.readAsBytes();
-        final base64Image = base64Encode(bytes);
-
-        final url = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/$_geminiModel:generateContent?key=$_apiKey',
-        );
-
-        final payload = {
-          'contents': [
-            {
-              'parts': [
-                {'text': _receiptPrompt},
-                {
-                  'inline_data': {
-                    'mime_type': 'image/jpeg',
-                    'data': base64Image,
-                  }
-                }
-              ]
-            }
-          ],
-          'generationConfig': {
-            'responseMimeType': 'application/json',
-          }
-        };
-
-        final response = await http
-            .post(
-              url,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode(payload),
-            )
-            .timeout(const Duration(seconds: 40));
-
-        if (response.statusCode == 200) {
-          final responseBody = jsonDecode(response.body);
-          final candidates = responseBody['candidates'] as List?;
-          if (candidates != null && candidates.isNotEmpty) {
-            final parts = candidates[0]['content']?['parts'] as List?;
-            if (parts != null && parts.isNotEmpty) {
-              final rawText = parts[0]['text'] as String?;
-              if (rawText != null) {
-                final cleaned = _cleanJsonString(rawText);
-                final parsed = jsonDecode(cleaned);
-                if (parsed is Map<String, dynamic>) {
-                  LoggerService.info(
-                      'Gemini direct OCR successful: ${parsed['merchant_name']}');
-                  return parsed;
-                }
-              }
-            }
-          }
-        } else {
-          LoggerService.warning(
-              'Gemini direct API returned ${response.statusCode}: ${response.body}');
-        }
-      } catch (geminiError) {
-        LoggerService.warning(
-            'Gemini direct extraction failed: $geminiError. Falling back to backend server...');
+    try {
+      final client = _client ?? Supabase.instance.client;
+      LoggerService.info('Extracting bill via $_functionName edge function...');
+      final bytes = await imageFile.readAsBytes();
+      final res = await client.functions
+          .invoke(_functionName, body: {
+            'image': base64Encode(bytes),
+            'mime_type': 'image/jpeg',
+          })
+          .timeout(const Duration(seconds: 60));
+      final data = res.data;
+      if (data is Map<String, dynamic>) {
+        if (data.containsKey('error')) throw Exception(data['error']);
+        return data;
       }
+      if (data is String) {
+        final parsed = jsonDecode(cleanJsonString(data));
+        if (parsed is Map<String, dynamic>) return parsed;
+      }
+      throw Exception('Unexpected response from $_functionName');
+    } on FunctionException catch (e) {
+      // 404: function not deployed yet. Anything else is a real failure
+      // worth surfacing, but the backend may still be able to help.
+      LoggerService.warning(
+          '$_functionName failed (${e.status}): ${e.details}. Falling back.');
+    } catch (e) {
+      LoggerService.warning('$_functionName failed: $e. Falling back.');
     }
-
-    // 2. Fallback to middleman backend if direct call is disabled or fails
     return _extractBillInfoBackend(imageFile);
   }
 
@@ -184,10 +106,7 @@ Ensure the JSON is valid and can be parsed by a computer.
     return cleaned.trim();
   }
 
-  String _cleanJsonString(String raw) => cleanJsonString(raw);
-
   Future<bool> checkServerHealth() async {
-    if (_apiKey.isNotEmpty) return true;
     try {
       final response = await http
           .get(Uri.parse('$_fallbackBaseUrl/health'))

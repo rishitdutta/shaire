@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shaire/database/expense.dart';
 import 'package:shaire/services/debt_simplification_service.dart';
 
 void main() {
@@ -59,6 +60,51 @@ void main() {
 
       expect(result.pairwiseDebts, isEmpty);
       expect(result.simplifiedDebts, isEmpty);
+    });
+
+    test('simplifyForMembers isolates and simplifies debts between selected members', () {
+      final pairwise = [
+        const DebtEdge(fromUserId: 'A', toUserId: 'B', amount: 100.0),
+        const DebtEdge(fromUserId: 'B', toUserId: 'C', amount: 100.0),
+        const DebtEdge(fromUserId: 'C', toUserId: 'D', amount: 50.0),
+      ];
+
+      final subset = DebtSimplificationService.simplifyForMembers(
+        pairwiseDebts: pairwise,
+        memberIds: {'A', 'B', 'C'},
+      );
+
+      expect(subset.pairwiseDebts.length, 2);
+      expect(subset.simplifiedDebts.length, 1);
+      expect(
+        subset.simplifiedDebts.first,
+        const DebtEdge(fromUserId: 'A', toUserId: 'C', amount: 100.0),
+      );
+      expect(subset.netBalances.containsKey('D'), isFalse);
+    });
+
+    test('Expense.isSettlement detects both exact-split settlements and legacy split_type', () {
+      expect(
+        Expense.isSettlementRecord({
+          'split_type': 'exact',
+          'description': 'Settlement — You paid Alex',
+        }),
+        isTrue,
+      );
+      expect(
+        Expense.isSettlementRecord({
+          'split_type': 'settlement',
+          'description': 'Old settlement',
+        }),
+        isTrue,
+      );
+      expect(
+        Expense.isSettlementRecord({
+          'split_type': 'equal',
+          'description': 'Dinner',
+        }),
+        isFalse,
+      );
     });
   });
 }

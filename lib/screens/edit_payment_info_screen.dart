@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart'; // For currency list
 import '../providers/user_provider.dart';
 import '../theme/theme.dart';
+import '../services/friendly_error.dart';
 
 class EditPaymentInfoScreen extends StatefulWidget {
   const EditPaymentInfoScreen({super.key});
@@ -79,7 +80,7 @@ class _EditPaymentInfoScreenState extends State<EditPaymentInfoScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = 'Error updating payment info: ${e.toString()}';
+          _errorMessage = friendlyError(e, fallback: "Couldn't update your payment info. Please try again.");
         });
       }
     } finally {

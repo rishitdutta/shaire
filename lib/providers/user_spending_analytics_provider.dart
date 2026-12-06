@@ -1,13 +1,29 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/user_spending_analytics.dart'; // Import the model
 import '../services/logger_service.dart';
+import '../services/session_service.dart';
 
 class AnalyticsProvider with ChangeNotifier {
   final SupabaseClient supabase = Supabase.instance.client;
 
   List<UserSpendingAnalytics> _analytics = [];
   bool _isLoading = false;
+
+  AnalyticsProvider() {
+    _sessionSub =
+        SessionService.instance.userChanged.listen((_) => clearAnalytics());
+  }
+
+  StreamSubscription<String?>? _sessionSub;
+
+  @override
+  void dispose() {
+    _sessionSub?.cancel();
+    super.dispose();
+  }
 
   List<UserSpendingAnalytics> get analytics => _analytics;
   bool get isLoading => _isLoading;

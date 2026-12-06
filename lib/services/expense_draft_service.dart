@@ -186,4 +186,60 @@ class ExpenseDraftService {
     final draft = await getDraft();
     return draft != null && draft.hasContent;
   }
+
+  static const String _expenseItemsPrefix = 'shaire_expense_items_';
+
+  /// Persists individual bill items for a saved expense so editing can restore them.
+  static Future<void> saveBillEntriesForExpense(
+      int expenseId, List<BillEntry> entries) async {
+    if (expenseId <= 0) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = '$_expenseItemsPrefix$expenseId';
+      if (entries.isEmpty) {
+        await prefs.remove(key);
+        return;
+      }
+      final encoded = entries
+          .map((e) => {
+                'description': e.description,
+                'amount': e.amount,
+                'assignedTo': e.assignedTo,
+                'type': e.type.name,
+              })
+          .toList();
+      await prefs.setString(key, jsonEncode(encoded));
+    } catch (e) {
+      LoggerService.warning('Failed to save bill entries for expense: $e');
+    }
+  }
+
+  /// Loads persisted individual bill items for a saved expense.
+  static Future<List<BillEntry>> loadBillEntriesForExpense(
+      int expenseId) async {
+    if (expenseId <= 0) return [];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('$_expenseItemsPrefix$expenseId');
+      if (raw == null || raw.isEmpty) return [];
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list.map((item) {
+        final m = item as Map<String, dynamic>;
+        final typeStr = m['type'] as String? ?? 'item';
+        final type = BillEntryType.values.firstWhere(
+          (t) => t.name == typeStr,
+          orElse: () => BillEntryType.item,
+        );
+        return BillEntry(
+          description: m['description'] as String? ?? '',
+          amount: (m['amount'] as num?)?.toDouble() ?? 0.0,
+          assignedTo: List<String>.from(m['assignedTo'] ?? []),
+          type: type,
+        );
+      }).toList();
+    } catch (e) {
+      LoggerService.warning('Failed to load bill entries for expense: $e');
+      return [];
+    }
+  }
 }

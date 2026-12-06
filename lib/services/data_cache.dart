@@ -50,10 +50,19 @@ class DataCache {
     if (!force && isFresh(key, ttl: ttl)) return false;
 
     // Coalesce: Home and Expenses opening together must not double-fetch.
+    // A forced fetch (after a write) must not reuse a request that started
+    // before the write, so it waits for that one and then fetches again.
     final pending = _inFlight[key];
     if (pending != null) {
-      await pending;
-      return false;
+      try {
+        await pending;
+      } catch (_) {}
+      if (!force) return false;
+      final newer = _inFlight[key];
+      if (newer != null && !identical(newer, pending)) {
+        await newer;
+        return false;
+      }
     }
 
     late final Future<void> completer;

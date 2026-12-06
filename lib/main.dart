@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'screens/home_screen.dart';
@@ -23,10 +22,11 @@ import 'screens/complete_profile_screen.dart';
 import 'providers/friend_provider.dart';
 import 'database/notifications.dart';
 import 'services/offline_queue_service.dart';
-import 'services/offline_queue_service.dart';
 import 'services/realtime_service.dart';
+import 'services/session_service.dart';
 import 'widgets/notifications_sheet.dart';
 import 'services/env_config.dart';
+import 'services/local_notification_service.dart';
 import 'services/logger_service.dart';
 
 /// Breakpoint (logical px) at which the shell switches from the phone bottom
@@ -65,20 +65,28 @@ Future<void> main() async {
     anonKey: supabaseAnonKey,
   );
 
+  // Account changes (sign-out, expiry, switching users) wipe the previous
+  // account's local data in one place.
+  SessionService.instance.start();
   // Table-change broadcasts keep provider caches honest across devices.
   RealtimeService.instance.start();
   OfflineQueueService.instance.init();
-  OfflineQueueService.instance.init();
+  LocalNotificationService.instance.init();
 
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (context) => ThemeNotifier()),
-        ChangeNotifierProvider(create: (context) => CurrencyProvider()),
+        ChangeNotifierProvider(create: (context) => UserProvider()),
+        // The currency follows the saved profile, so it survives restarts.
+        ChangeNotifierProxyProvider<UserProvider, CurrencyProvider>(
+          create: (context) => CurrencyProvider(),
+          update: (context, user, currency) => (currency ?? CurrencyProvider())
+            ..syncFromProfile(user.userData?['currency']?.toString()),
+        ),
         ChangeNotifierProvider(create: (context) => GroupProvider()),
         ChangeNotifierProvider(create: (context) => ExpenseProvider()),
         ChangeNotifierProvider(create: (context) => AnalyticsProvider()),
-        ChangeNotifierProvider(create: (context) => UserProvider()),
         ChangeNotifierProvider(create: (context) => PredictionProvider()),
         ChangeNotifierProvider(create: (context) => FriendProvider()),
       ],
@@ -434,12 +442,66 @@ class _MainScreenState extends State<MainScreen> {
     // AppBar.
     final bool isGroupsScreen = _selectedIndex == 1;
 
+    final theme = Theme.of(context);
+    final bgColor = theme.scaffoldBackgroundColor;
+
     final body = IndexedStack(
       index: _stackIndex,
       children: _screens,
     );
 
+    final layeredBody = isWide
+        ? body
+        : Stack(
+            children: [
+              body,
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: 20,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          bgColor.withValues(alpha: 0.85),
+                          bgColor.withValues(alpha: 0.0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 96,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          bgColor.withValues(alpha: 0.0),
+                          bgColor.withValues(alpha: 0.55),
+                          bgColor.withValues(alpha: 0.85),
+                        ],
+                        stops: const [0.0, 0.55, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+
     return Scaffold(
+      extendBody: !isWide,
       // Only show AppBar if NOT on the Groups screen
       appBar: isGroupsScreen
           ? null
@@ -501,13 +563,13 @@ class _MainScreenState extends State<MainScreen> {
                     alignment: Alignment.topCenter,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 840),
-                      child: body,
+                      child: layeredBody,
                     ),
                   ),
                 ),
               ],
             )
-          : body,
+          : layeredBody,
       // On phones the FAB docks in the notch; on wide layouts it floats at
       // the end of the content area.
       floatingActionButton: isWide

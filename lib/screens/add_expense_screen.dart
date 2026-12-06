@@ -11,25 +11,32 @@ import 'package:provider/provider.dart';
 import 'package:shaire/database/expense.dart';
 import 'package:shaire/providers/expense_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../database/receipt.dart';
 import '../providers/currency_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../providers/user_provider.dart';
 import '../services/bill_service.dart';
-import '../services/custom_friend_balance_service.dart';
 import '../services/expense_draft_service.dart';
+import '../services/custom_friend_identity.dart';
+import '../services/expense_write_service.dart';
+import '../services/money.dart';
+import '../services/split_calculator.dart';
 import '../services/activity_log_service.dart';
 import '../services/logger_service.dart';
-import '../database/notifications.dart' as app_notif;
 import '../database/notifications.dart' as app_notif;
 import '../services/offline_queue_service.dart';
 import '../services/pdf_service.dart';
 import '../theme/theme.dart';
 import '../widgets/contact_selector_section.dart';
+import '../widgets/expense_summary_bar.dart';
 import '../widgets/loading_spinner.dart';
 import '../widgets/receipt_scanner_section.dart';
 import '../widgets/split_options_widget.dart';
+import '../models/expense_category.dart';
+import '../services/contacts_repository.dart';
+import '../services/friendly_error.dart';
 
 class AddExpenseScreen extends StatefulWidget {
   final int? groupId;
@@ -75,6 +82,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   final _supabase = Supabase.instance.client;
+  final _contacts = ContactsRepository();
 
   // Form fields
   final TextEditingController _descriptionController = TextEditingController();
@@ -87,15 +95,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   final Map<String, TextEditingController> _individualPercentControllers = {};
 
   // Available categories
-  final List<String> _categories = [
-    'Food & Drinks',
-    'Transportation',
-    'Entertainment',
-    'Shopping',
-    'Utilities',
-    'Rent',
-    'Other'
-  ];
+  final List<String> _categories = ExpenseCategory.labels;
 
   // Bill entries from receipt scan
   final List<BillEntry> _billEntries = [];
@@ -117,6 +117,23 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   bool _isMultiplePayers = false;
   Map<String, double> _payerAmounts = {};
   bool _isDiscardedOrSaved = false;
+
+  /// Currency of this expense (defaults to the user's currency; an edited
+  /// expense keeps its own).
+  late String _currencyCode;
+
+  /// Scoped over this screen so every child widget (split rows, bill items,
+  /// payer dialog) shows this expense's currency, not the user's default.
+  late final CurrencyProvider _expenseCurrency =
+      CurrencyProvider.fixed(_currencyCode);
+
+  /// Generated once per new expense so retries and the offline queue can
+  /// never create it twice.
+  final String _clientId = const Uuid().v4();
+
+  String get _currencySymbol => CurrencyProvider.symbolFor(_currencyCode);
+  String _fmt(double amount) =>
+      CurrencyProvider.formatAmountIn(amount, _currencyCode);
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -375,9 +392,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         builder: (context, setDialogState) {
           final theme = Theme.of(context);
           final colorScheme = theme.colorScheme;
-          final currencyProvider =
-              Provider.of<CurrencyProvider>(context, listen: false);
-          final currencySymbol = currencyProvider.currencySymbol;
+          final currencySymbol = _currencySymbol;
           final currentBill =
               double.tryParse(_totalAmountController.text) ?? 0.0;
           final currentPaid =
@@ -489,14 +504,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'Total Bill: ${currencyProvider.format(currentBill)}',
+                                  'Total Bill: ${_fmt(currentBill)}',
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w600,
                                     fontSize: 13,
                                   ),
                                 ),
                                 Text(
-                                  'Total Paid: ${currencyProvider.format(currentPaid)}',
+                                  'Total Paid: ${_fmt(currentPaid)}',
                                   style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 13,
@@ -535,8 +550,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                                         : isBalanced
                                             ? 'Amounts match ✓'
                                             : diff > 0.01
-                                                ? '${currencyProvider.format(diff)} remaining'
-                                                : 'Exceeds by ${currencyProvider.format(-diff)}',
+                                                ? '${_fmt(diff)} remaining'
+                                                : 'Exceeds by ${_fmt(-diff)}',
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,
@@ -683,7 +698,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            'Total paid (${currencyProvider.format(currentPaid)}) must match bill amount (${currencyProvider.format(currentBill)})',
+                            'Total paid (${_fmt(currentPaid)}) must match bill amount (${_fmt(currentBill)})',
                           ),
                           backgroundColor: AppSemanticColors.negativeFill,
                           duration: const Duration(seconds: 2),
@@ -718,6 +733,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(_handleTabChange);
+    _currencyCode = widget.editingExpense?.currency ??
+        Provider.of<CurrencyProvider>(context, listen: false).currencyCode;
 
     _searchController.addListener(_updateSearchQuery);
     _totalAmountController.addListener(_updateSplitAmounts);
@@ -769,24 +786,19 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     // Equal split calculation
     if (_splitType == SplitType.equal) {
-      final totalAmount = double.tryParse(_totalAmountController.text) ?? 0;
-      final totalParticipants =
-          _selectedContactsData.length + 1; // You + friends
-      final perPersonAmount =
-          totalParticipants > 0 ? totalAmount / totalParticipants : 0;
-
-      // Update YOUR share (paid full amount)
-      if (_selectedContactsData.isNotEmpty) {
-        _individualAmountControllers['you']?.text =
-            perPersonAmount.toStringAsFixed(2);
-      }
-
-      // Update friends' shares
-      for (final contact in _selectedContactsData) {
-        final id = contact['id'].toString();
-        _individualAmountControllers[id]?.text =
-            perPersonAmount.toStringAsFixed(2);
-      }
+      // Show the exact cent amounts that will be saved (e.g. 33.34 / 33.33 /
+      // 33.33), not a rounded per-person figure that doesn't add up.
+      final keys = [
+        'you',
+        for (final c in _selectedContactsData)
+          if (c['isGroup'] != true) c['id'].toString(),
+      ];
+      final shares = SplitCalculator.equalShares(
+          Money.parseCents(_totalAmountController.text) ?? 0, keys);
+      shares.forEach((k, cents) {
+        _individualAmountControllers[k]?.text =
+            Money.fromCents(cents).toStringAsFixed(2);
+      });
     }
     // For percentage splits, update amounts based on percentages
     else if (_splitType == SplitType.percentage) {
@@ -814,26 +826,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     try {
       final currentUserId = _supabase.auth.currentUser?.id;
-      final membersRes = await _supabase
-          .from('group_members')
-          .select('user_id, profiles:user_id(username, full_name, avatar_url)')
-          .eq('group_id', groupId);
+      final members = await _contacts.groupMembers(groupId,
+          excludeUserId: currentUserId);
 
       if (!mounted) return;
       int added = 0;
-      for (final m in membersRes) {
-        final uid = m['user_id']?.toString();
-        if (uid == null || uid.isEmpty || uid == currentUserId) continue;
-        final profile = m['profiles'] as Map<String, dynamic>? ?? {};
-        final fullName = (profile['full_name'] as String?)?.trim();
-        final username = profile['username'] as String?;
+      for (final m in members) {
         _addSelectedContact({
-          'id': uid,
-          'name': (fullName != null && fullName.isNotEmpty)
-              ? fullName
-              : (username ?? 'Member'),
-          'username': username,
-          'avatar_url': profile['avatar_url'],
+          'id': m.userId,
+          'name': m.name,
+          'username': m.username,
+          'avatar_url': m.avatarUrl,
           'is_custom': false,
           'isGroup': false,
         });
@@ -867,17 +870,71 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       _splitType = SplitType.equal;
       _tabController.index = 0;
     }
+
+    final List<Map<String, dynamic>> payers = [];
+    final currentUid = _supabase.auth.currentUser?.id;
+
     for (final p in widget.initialParticipants ?? const []) {
+      final rawId = p['id']?.toString() ?? '';
+      final isYou = p['is_you'] == true ||
+          (currentUid != null && rawId == currentUid) ||
+          rawId == 'you';
+      final share = (p['share_amount'] as num?)?.toDouble() ?? 0.0;
+      final paid = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
+
+      if (paid > 0.01) {
+        payers.add({
+          'id': isYou ? 'you' : rawId,
+          'name': isYou ? 'You' : (p['name'] ?? 'Friend').toString(),
+          'paid': paid,
+        });
+      }
+
+      if (isYou) {
+        _individualAmountControllers['you'] ??= TextEditingController();
+        _individualAmountControllers['you']!.text = share.toStringAsFixed(2);
+        if (exp.totalAmount > 0) {
+          _individualPercentControllers['you'] ??= TextEditingController();
+          _individualPercentControllers['you']!.text =
+              ((share / exp.totalAmount) * 100).toStringAsFixed(1);
+        }
+        continue;
+      }
+
       _addSelectedContact({
         'id': p['id'],
         'name': p['name'],
         'is_custom': p['is_custom'] == true,
         'isGroup': false,
       });
-      final id = p['id'].toString();
-      final share = (p['share_amount'] as num?)?.toDouble() ?? 0.0;
-      _individualAmountControllers[id]?.text = share.toStringAsFixed(2);
+      _individualAmountControllers[rawId]?.text = share.toStringAsFixed(2);
+      if (exp.totalAmount > 0) {
+        _individualPercentControllers[rawId]?.text =
+            ((share / exp.totalAmount) * 100).toStringAsFixed(1);
+      }
     }
+
+    if (payers.length == 1) {
+      _isMultiplePayers = false;
+      _payerId = payers.first['id'] as String;
+      _payerName = payers.first['name'] as String;
+      _payerAmounts.clear();
+    } else if (payers.length > 1) {
+      _isMultiplePayers = true;
+      _payerAmounts.clear();
+      for (final py in payers) {
+        _payerAmounts[py['id'] as String] = py['paid'] as double;
+      }
+    }
+
+    ExpenseDraftService.loadBillEntriesForExpense(exp.id).then((entries) {
+      if (!mounted || entries.isEmpty) return;
+      setState(() {
+        _billEntries
+          ..clear()
+          ..addAll(entries);
+      });
+    });
   }
 
   void _addSelectedContact(Map<String, dynamic> contact) {
@@ -1014,21 +1071,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       final userId = _supabase.auth.currentUser?.id;
       if (userId != null) {
         try {
-          final customRes = await _supabase
-              .from('custom_friends')
-              .select('id, name, linked_user_id')
-              .eq('user_id', userId);
-          for (final c in customRes) {
-            final id = c['id'].toString();
+          for (final c in await _contacts.customFriends(userId)) {
             contactMap.putIfAbsent(
-                id,
+                c.id,
                 () => {
-                      'id': id,
-                      'name': c['name'] ?? 'Friend',
+                      'id': c.id,
+                      'name': c.name,
                       'username': null,
                       'avatar_url': null,
                       'is_custom': true,
-                      'linked_user_id': c['linked_user_id']?.toString(),
+                      'linked_user_id': c.linkedUserId,
                       'isGroup': false,
                     });
           }
@@ -1061,7 +1113,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not load contacts: $e')),
+          SnackBar(content: Text('Could not load contacts: ${friendlyError(e)}')),
         );
         setState(() => _isLoading = false);
       }
@@ -1072,6 +1124,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _debounceTimer?.cancel();
+    _expenseCurrency.dispose();
 
     _searchController.removeListener(_updateSearchQuery);
     _totalAmountController.removeListener(_updateSplitAmounts);
@@ -1097,6 +1150,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
   @override
   Widget build(BuildContext context) {
+    return ChangeNotifierProvider<CurrencyProvider>.value(
+      value: _expenseCurrency,
+      child: _buildScreen(context),
+    );
+  }
+
+  Widget _buildScreen(BuildContext context) {
     return PopScope(
       canPop: !_hasMeaningfulContent,
       onPopInvokedWithResult: (didPop, result) async {
@@ -1146,6 +1206,93 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     );
   }
 
+  Widget _buildCurrencyPicker() {
+    return PopupMenuButton<String>(
+      tooltip: 'Currency',
+      initialValue: _currencyCode,
+      onSelected: (code) {
+        setState(() => _currencyCode = code);
+        _expenseCurrency.setCurrency(code);
+        _scheduleAutoSave();
+      },
+      itemBuilder: (_) => [
+        for (final e in CurrencyProvider.availableCurrencies.entries)
+          PopupMenuItem<String>(
+            value: e.key,
+            child: Text('${e.value}  ${e.key}'),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _currencySymbol,
+              style: Theme.of(context)
+                  .textTheme
+                  .titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            const Icon(Icons.arrow_drop_down, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStickySummaryBar(BuildContext context) {
+    final totalAmount = double.tryParse(_totalAmountController.text) ?? 0.0;
+
+    String statusText;
+    bool isBalanced = true;
+    if (_splitType == SplitType.equal) {
+      statusText = 'Equal split';
+    } else if (_splitType == SplitType.manual) {
+      // Same arithmetic (cents, blank = 0) the save step enforces.
+      final keys = [
+        'you',
+        for (final c in _selectedContactsData)
+          if (c['isGroup'] != true) c['id'].toString(),
+      ];
+      final assignedCents = SplitCalculator.enteredManualCents(keys,
+          _individualAmountControllers.map((k, v) => MapEntry(k, v.text)));
+      final remainingCents =
+          (Money.parseCents(_totalAmountController.text) ?? 0) - assignedCents;
+      final remaining = Money.fromCents(remainingCents);
+      isBalanced = remainingCents == 0;
+      if (isBalanced) {
+        statusText = 'Balanced ✓';
+      } else if (remaining > 0) {
+        statusText = 'Left: ${_fmt(remaining)}';
+      } else {
+        statusText = 'Over: ${_fmt(-remaining)}';
+      }
+    } else {
+      final keys = [
+        'you',
+        for (final c in _selectedContactsData)
+          if (c['isGroup'] != true) c['id'].toString(),
+      ];
+      final totalPct = SplitCalculator.enteredPercent(keys,
+          _individualPercentControllers.map((k, v) => MapEntry(k, v.text)));
+      final remainingPct = 100.0 - totalPct;
+      isBalanced = remainingPct.abs() <= SplitCalculator.percentTolerance;
+      statusText = isBalanced
+          ? '100% ✓'
+          : '${remainingPct > 0 ? 'Left' : 'Over'}: ${remainingPct.abs().toStringAsFixed(2)}%';
+    }
+
+    return ExpenseSummaryBar(
+      formattedTotal: _fmt(totalAmount),
+      payerSummary: _payerSummaryText,
+      isDefaultPayer: !_isMultiplePayers && _payerId == 'you',
+      onTapPayer: _showPayerSelectionDialog,
+      statusText: statusText,
+      isBalanced: isBalanced,
+    );
+  }
+
   Widget _buildMainContent() {
     return GestureDetector(
       onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
@@ -1154,6 +1301,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         key: _formKey,
         child: Column(
           children: [
+            _buildStickySummaryBar(context),
             Expanded(
               child: SingleChildScrollView(
                 keyboardDismissBehavior:
@@ -1236,6 +1384,35 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       onEditItem: _assignItemToContacts,
                       onAddCharge: _showAddCustomChargeDialog,
                       onDeleteItem: _deleteBillEntry,
+                      onAssignAllToItem: (index) {
+                        if (index < 0 || index >= _billEntries.length) return;
+                        final allNames = [
+                          'You',
+                          ..._selectedContactsData
+                              .map((c) => c['name'].toString()),
+                        ];
+                        setState(() {
+                          final item = _billEntries[index];
+                          _billEntries[index] = BillEntry(
+                            description: item.description,
+                            amount: item.amount,
+                            assignedTo: allNames,
+                            type: item.type,
+                          );
+                          _updateAmountsBasedOnItemAssignments();
+                        });
+                        _scheduleAutoSave();
+                      },
+                      receiptImageFile: _receiptImageFile,
+                      receiptImageUrl: widget.editingExpense?.receiptImageUrl,
+                      onScanReceipt: _scanReceipt,
+                      onRemoveReceipt: () {
+                        setState(() {
+                          _receiptImageFile = null;
+                          _currentReceiptId = null;
+                        });
+                        _scheduleAutoSave();
+                      },
                     ),
                     const SizedBox(height: 80), // Space for button
                   ],
@@ -1321,9 +1498,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           controller: _totalAmountController,
           decoration: InputDecoration(
             labelText: 'Total Amount',
-            //prefixIcon: const Icon(Icons.attach_money),
-            prefixText: Provider.of<CurrencyProvider>(context, listen: false)
-                .currencySymbol,
+            prefixIcon: _buildCurrencyPicker(),
           ),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           inputFormatters: [
@@ -1333,8 +1508,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
             if (value == null || value.isEmpty) {
               return 'Please enter the total amount';
             }
-            if (double.tryParse(value) == null) {
+            final cents = Money.parseCents(value);
+            if (cents == null) {
               return 'Please enter a valid amount';
+            }
+            if (cents <= 0) {
+              return 'Amount must be greater than zero';
             }
             return null;
           },
@@ -1342,29 +1521,31 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         ),
         const SizedBox(height: 16),
 
-        // Paid by selector
-        Row(
-          children: [
-            const Icon(Icons.account_balance_wallet_outlined, size: 20),
-            const SizedBox(width: 8),
-            Text(
-              'Paid by:',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(width: 8),
-            ActionChip(
-              avatar: Icon(
+        // Paid by selector (prominent card so it's never missed)
+        Card(
+          margin: EdgeInsets.zero,
+          color: Theme.of(context)
+              .colorScheme
+              .primaryContainer
+              .withValues(alpha: 0.35),
+          child: ListTile(
+            leading: CircleAvatar(
+              backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+              child: Icon(
                 _isMultiplePayers
                     ? Icons.group
                     : (_payerId == 'you' ? Icons.person : Icons.face),
-                size: 16,
+                color: Theme.of(context).colorScheme.onPrimaryContainer,
               ),
-              label: Text(_payerSummaryText),
-              onPressed: _showPayerSelectionDialog,
             ),
-          ],
+            title: Text(
+              'Paid by: $_payerSummaryText',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            subtitle: const Text('Tap to change who paid'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _showPayerSelectionDialog,
+          ),
         ),
 
         const SizedBox(height: 20),
@@ -1396,7 +1577,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                     Text('SAVING...', style: TextStyle(fontSize: 16)),
                   ],
                 )
-              : const Text('SAVE EXPENSE', style: TextStyle(fontSize: 16)),
+              : const Text('Save expense', style: TextStyle(fontSize: 16)),
         ),
       ),
     );
@@ -1569,9 +1750,39 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       }
 
       if (mounted) {
+        bool appendItems = false;
+        if (_billEntries.isNotEmpty && newEntries.isNotEmpty) {
+          setState(() => _isLoading = false);
+          final choice = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Existing Bill Items'),
+              content: Text(
+                  'You already have ${_billEntries.length} items. Add the ${newEntries.length} scanned items to them, or replace?'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Replace'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Append'),
+                ),
+              ],
+            ),
+          );
+          if (!mounted) return;
+          appendItems = choice ?? true;
+        }
+
         setState(() {
-          _billEntries.clear();
+          if (!appendItems) {
+            _billEntries.clear();
+          }
           _billEntries.addAll(newEntries);
+          if (appendItems) {
+            _recalculateTotalFromBillEntries();
+          }
           _isLoading = false;
         });
 
@@ -1795,19 +2006,54 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       }
     }
 
-    // Update controllers for each contact
-    for (final contact in _selectedContactsData) {
-      final id = contact['id'].toString();
-      final name = contact['name'] as String;
-      final amt = personAmounts[name] ?? 0;
-      _individualAmountControllers[id]?.text =
-          (amt < 0 ? 0.0 : amt).toStringAsFixed(2);
+    // Convert to integer cents and distribute any rounding remainder so
+    // assigned items always sum cleanly to the bill total (0.00 remaining).
+    final keys = <String>[
+      'you',
+      for (final c in _selectedContactsData) c['id'].toString(),
+    ];
+    int toCents(double? v) => (v == null || v <= 0) ? 0 : (v * 100).round();
+    final Map<String, int> centsByKey = {
+      'you': toCents(personAmounts['You']),
+      for (final c in _selectedContactsData)
+        c['id'].toString(): toCents(personAmounts[c['name']]),
+    };
+
+    final allAssigned = _billEntries.every((e) => e.assignedTo.isNotEmpty);
+    if (allAssigned) {
+      double rawTotal = 0.0;
+      for (final entry in _billEntries) {
+        if (entry.type == BillEntryType.discount) {
+          rawTotal -= entry.amount;
+        } else {
+          rawTotal += entry.amount;
+        }
+      }
+      final targetCents = rawTotal > 0 ? (rawTotal * 100).round() : 0;
+      final currentSum = centsByKey.values.fold<int>(0, (s, v) => s + v);
+      int diff = targetCents - currentSum;
+      final adjustable = keys.where((k) => (centsByKey[k] ?? 0) > 0).toList();
+      final targets = adjustable.isNotEmpty ? adjustable : keys;
+      int idx = 0;
+      while (diff != 0 && targets.isNotEmpty) {
+        final k = targets[idx % targets.length];
+        if (diff > 0) {
+          centsByKey[k] = (centsByKey[k] ?? 0) + 1;
+          diff--;
+        } else if ((centsByKey[k] ?? 0) > 0) {
+          centsByKey[k] = (centsByKey[k] ?? 0) - 1;
+          diff++;
+        } else {
+          break;
+        }
+        idx++;
+      }
     }
 
-    // Update "You" controller
-    final yourAmt = personAmounts['You'] ?? 0;
-    _individualAmountControllers['you']?.text =
-        (yourAmt < 0 ? 0.0 : yourAmt).toStringAsFixed(2);
+    for (final k in keys) {
+      _individualAmountControllers[k]?.text =
+          ((centsByKey[k] ?? 0) / 100.0).toStringAsFixed(2);
+    }
 
     setState(() {});
   }
@@ -1885,9 +2131,23 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         _updateAmountsBasedOnItemAssignments();
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
         SnackBar(
           content: Text('Removed "${removed.description}"'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              if (!mounted) return;
+              setState(() {
+                final targetIdx = index.clamp(0, _billEntries.length);
+                _billEntries.insert(targetIdx, removed);
+                _recalculateTotalFromBillEntries();
+                _updateAmountsBasedOnItemAssignments();
+              });
+            },
+          ),
         ),
       );
     }
@@ -1946,9 +2206,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         return;
       }
 
-      final currencyProvider =
-          Provider.of<CurrencyProvider>(context, listen: false);
-      final currencySymbol = currencyProvider.currencySymbol;
+      final currencySymbol = _currencySymbol;
 
       final currentUserName = _getCurrentUserName();
       final isUserPayer = _payerId == 'you';
@@ -2056,7 +2314,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error generating PDF: $e'),
+            content: Text('Error generating PDF: ${friendlyError(e)}'),
             backgroundColor: AppSemanticColors.negativeFill,
           ),
         );
@@ -2064,686 +2322,308 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     }
   }
 
+  /// The people on this expense as the split sees them: `key` is the
+  /// controller key (`'you'` or the contact id); the ids are what get stored.
+  List<_SplitParticipant> _localParticipants(String currentUserId) {
+    final out = <_SplitParticipant>[
+      _SplitParticipant(key: 'you', name: 'You', userId: currentUserId),
+    ];
+    for (final c in _selectedContactsData) {
+      if (c['isGroup'] == true) continue;
+      final id = c['id'].toString();
+      // Contacts pre-filled from a route argument carry only id + name; look
+      // the rest up so a name-only friend is never stored as a user id.
+      final known = _availableContacts.firstWhere(
+        (a) => a['isGroup'] != true && a['id'].toString() == id,
+        orElse: () => c,
+      );
+      final isCustom = c['is_custom'] == true || known['is_custom'] == true;
+      final linked = (c['linked_user_id'] ?? known['linked_user_id'])?.toString();
+      final hasLinked = linked != null && linked.isNotEmpty;
+      out.add(_SplitParticipant(
+        key: id,
+        name: (c['name'] ?? known['name'] ?? 'Friend').toString(),
+        userId: !isCustom ? id : (hasLinked ? linked : null),
+        customFriendId: (isCustom && !hasLinked) ? id : null,
+      ));
+    }
+    return out;
+  }
+
+  SplitResult _computeSplit(List<String> keys) {
+    return SplitCalculator.compute(
+      totalCents: Money.parseCents(_totalAmountController.text) ?? 0,
+      keys: keys,
+      splitType: _splitType,
+      manualInputs:
+          _individualAmountControllers.map((k, v) => MapEntry(k, v.text)),
+      percentInputs:
+          _individualPercentControllers.map((k, v) => MapEntry(k, v.text)),
+      payerKey: _payerId,
+      multiPayerAmounts: _isMultiplePayers ? _payerAmounts : null,
+    );
+  }
+
+  static List<Map<String, dynamic>> _participantRows(
+      List<_SplitParticipant> parts, SplitResult split) {
+    return [
+      for (final p in parts)
+        {
+          if (p.userId != null)
+            'user_id': p.userId
+          else
+            'custom_friend_id': p.customFriendId,
+          'share_amount': split.share(p.key),
+          'paid_amount': split.paid(p.key),
+          'settled': false,
+        },
+    ];
+  }
+
+  void _showSaveError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message),
+      backgroundColor: AppSemanticColors.negativeFill,
+    ));
+  }
+
   Future<void> _saveExpense() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) {
+      _showSaveError('You are signed out. Sign in again to save.');
+      return;
+    }
     if (_selectedContactsData.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Please select at least one friend or group')));
       return;
     }
+    if (!_formKey.currentState!.validate()) return;
 
-    if (_isMultiplePayers) {
-      final totalAmount = double.tryParse(_totalAmountController.text) ?? 0.0;
-      final sumPaid = _payerAmounts.values.fold(0.0, (sum, val) => sum + val);
-      if (totalAmount > 0 && (sumPaid - totalAmount).abs() > 0.05) {
-        final currencySymbol =
-            Provider.of<CurrencyProvider>(context, listen: false)
-                .currencySymbol;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Total paid ($currencySymbol${sumPaid.toStringAsFixed(2)}) does not match expense amount ($currencySymbol${totalAmount.toStringAsFixed(2)}). Please adjust payer amounts.',
-            ),
-            backgroundColor: AppSemanticColors.negativeFill,
-          ),
-        );
-        return;
-      }
+    // A group chip (e.g. restored from an older draft) is expanded into its
+    // members so every person gets an explicit share.
+    final groupChips =
+        _selectedContactsData.where((c) => c['isGroup'] == true).toList();
+    for (final g in groupChips) {
+      _selectedContactsData.remove(g);
+      final gid = g['id'];
+      if (gid is int) await _selectGroupMembers(gid, g['name'].toString());
     }
+    if (!mounted) return;
 
-    if (_formKey.currentState!.validate()) {
-      try {
-        final currencyProvider =
-            Provider.of<CurrencyProvider>(context, listen: false);
-        final expenseProvider =
-            Provider.of<ExpenseProvider>(context, listen: false);
-        final currencyCode = currencyProvider.currencyCode;
-
-        setState(() {
-          _isSaving = true;
-        });
-
-        // Get the current user ID
-        final user = Supabase.instance.client.auth.currentUser;
-        if (user == null) throw Exception('User not authenticated');
-
-        try {
-          await _ensureUserProfileExists(user.id);
-        } catch (e) {
-          throw Exception('Profile creation failed: $e');
-        }
-
-        // Convert the string category to an integer ID
-        int? categoryId = _getCategoryId(_selectedCategory);
-
-        // Determine effective group ID from active group context (respects removing the group chip)
-        int? effectiveGroupId = _activeGroupId;
-        if (effectiveGroupId == null) {
-          final groupContact = _selectedContactsData
-              .where((c) => c['isGroup'] == true)
-              .firstOrNull;
-          if (groupContact != null) {
-            effectiveGroupId = groupContact['id'] as int?;
-          }
-        }
-
-        // Create the expense
-        final now = DateTime.now();
-        final newExpense = Expense(
-          id: 0,
-          description: _descriptionController.text,
-          totalAmount: double.parse(_totalAmountController.text),
-          currency: currencyCode,
-          date: _selectedDate,
-          createdBy: user.id,
-          groupId: effectiveGroupId,
-          categoryId: categoryId,
-          receiptImageUrl: null,
-          splitType: _getSplitTypeString(_splitType),
-          createdAt: now,
-          updatedAt: now,
-        );
-
-        if (widget.editingExpense != null) {
-          final expId = widget.editingExpense!.id;
-          final updates = {
-            'description': _descriptionController.text.trim(),
-            'total_amount': double.parse(_totalAmountController.text),
-            'currency': currencyCode,
-            'date': _selectedDate.toIso8601String(),
-            'group_id': effectiveGroupId,
-            'category_id': categoryId,
-            'split_type': _getSplitTypeString(_splitType),
-            'updated_at': now.toIso8601String(),
-          };
-          await _supabase.from('expenses').update(updates).eq('id', expId);
-          await _supabase
-              .from('expense_participants')
-              .delete()
-              .eq('expense_id', expId);
-
-          final selectedContacts =
-              List<Map<String, dynamic>>.from(_selectedContactsData);
-          final Map<String, String> manualAmounts = {};
-          final Map<String, String> percentageAmounts = {};
-          for (final contact in selectedContacts) {
-            final id = contact['id'].toString();
-            final linked = contact['linked_user_id']?.toString();
-            final valAmt = _individualAmountControllers[id]?.text ?? '0';
-            final valPct = _individualPercentControllers[id]?.text ?? '0';
-            manualAmounts[id] = valAmt;
-            percentageAmounts[id] = valPct;
-            if (linked != null && linked.isNotEmpty) {
-              manualAmounts[linked] = valAmt;
-              percentageAmounts[linked] = valPct;
-            }
-          }
-          manualAmounts['you'] =
-              _individualAmountControllers['you']?.text ?? '';
-          percentageAmounts['you'] =
-              _individualPercentControllers['you']?.text ?? '';
-
-          await _saveExpenseParticipants(
-            expenseId: expId,
-            currentUserId: user.id,
-            totalAmount: double.parse(_totalAmountController.text),
-            splitType: _splitType,
-            selectedContacts: selectedContacts,
-            manualAmounts: manualAmounts,
-            percentageAmounts: percentageAmounts,
-            currencyCode: currencyCode,
-            groupId: effectiveGroupId,
-          );
-          await ActivityLogService.log(
-            entityType: 'expense',
-            entityId: expId,
-            action: 'edit',
-            summary:
-                'Edited "${_descriptionController.text.trim()}" ($currencyCode ${_totalAmountController.text})',
-          );
-          await Future.wait([
-            expenseProvider.fetchExpenses(force: true),
-            expenseProvider.fetchUserOverallBalances(force: true),
-            Provider.of<FriendProvider>(context, listen: false)
-                .fetchFriendsAndRequests(force: true),
-          ]);
-          HapticFeedback.mediumImpact();
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Expense updated')),
-          );
-          Navigator.pop(context, true);
-          return;
-        }
-
-        final success = await expenseProvider.createExpense(newExpense);
-
-        if (!mounted) return;
-
-        if (success) {
-          final expenseId = expenseProvider.lastInsertedId;
-          final splitType = _splitType;
-          final selectedContacts =
-              List<Map<String, dynamic>>.from(_selectedContactsData);
-          final Map<String, String> manualAmounts = {};
-          final Map<String, String> percentageAmounts = {};
-
-          for (final contact in selectedContacts) {
-            final id = contact['id'].toString();
-            final linked = contact['linked_user_id']?.toString();
-            final valAmt = _individualAmountControllers[id]?.text ?? '0';
-            final valPct = _individualPercentControllers[id]?.text ?? '0';
-            manualAmounts[id] = valAmt;
-            percentageAmounts[id] = valPct;
-            if (linked != null && linked.isNotEmpty) {
-              manualAmounts[linked] = valAmt;
-              percentageAmounts[linked] = valPct;
-            }
-          }
-          manualAmounts['you'] =
-              _individualAmountControllers['you']?.text ?? '';
-          percentageAmounts['you'] =
-              _individualPercentControllers['you']?.text ?? '';
-
-          // Save participants
-          try {
-            await _saveExpenseParticipants(
-              expenseId: expenseId,
-              currentUserId: user.id,
-              totalAmount: double.parse(_totalAmountController.text),
-              splitType: splitType,
-              selectedContacts: selectedContacts,
-              manualAmounts: manualAmounts,
-              percentageAmounts: percentageAmounts,
-              currencyCode: currencyCode,
-              groupId: effectiveGroupId,
-            );
-            if (!mounted) return;
-          } catch (e) {
-            LoggerService.error('Error saving participants', e);
-            if (!mounted) return;
-            setState(() => _isSaving = false);
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Error saving participants: $e')),
-            );
-            return;
-          }
-
-          // Link receipt if available
-          if (_currentReceiptId != null) {
-            await _receiptService.linkReceiptToExpense(
-                _currentReceiptId!, expenseId);
-          }
-          if (!mounted) return;
-
-          await ActivityLogService.log(
-            entityType: 'expense',
-            entityId: expenseId,
-            action: 'create',
-            summary:
-                'Added "${_descriptionController.text.trim()}" ($currencyCode ${_totalAmountController.text})',
-          );
-
-          // Clear draft on successful save
-          _isDiscardedOrSaved = true;
-          _debounceTimer?.cancel();
-          await ExpenseDraftService.clearDraft();
-
-          // Wait for expenses, overall balances, and friend balances to refresh
-          // while keeping the save loader visible so the previous screen is up to date.
-          try {
-            await Future.wait([
-              expenseProvider.fetchExpenses(force: true),
-              expenseProvider.fetchUserOverallBalances(force: true),
-              Provider.of<FriendProvider>(context, listen: false)
-                  .fetchFriendsAndRequests(force: true),
-            ]);
-          } catch (_) {}
-
-          HapticFeedback.mediumImpact();
-          HapticFeedback.mediumImpact();
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Expense saved successfully')),
-          );
-          Navigator.pop(context, true);
-        } else {
-          setState(() => _isSaving = false);
-        }
-      } catch (e) {
-        LoggerService.error('Error saving expense', e);
-        final msg = e.toString().toLowerCase();
-        final isNetwork = msg.contains('socketexception') ||
-            msg.contains('clientexception') ||
-            msg.contains('failed host lookup') ||
-            msg.contains('network');
-        if (isNetwork && widget.editingExpense == null) {
-          final user = _supabase.auth.currentUser;
-          if (user != null) {
-            final totalAmt =
-                double.tryParse(_totalAmountController.text) ?? 0.0;
-            final nowIso = DateTime.now().toIso8601String();
-            final currencyCode =
-                Provider.of<CurrencyProvider>(context, listen: false)
-                    .currencyCode;
-            final count = _selectedContactsData.length + 1;
-            final perPerson = count > 0 ? totalAmt / count : totalAmt;
-            final offlineParts = <Map<String, dynamic>>[
-              {
-                'user_id': user.id,
-                'share_amount': perPerson,
-                'paid_amount': totalAmt,
-                'settled': false,
-              },
-              for (final c in _selectedContactsData)
-                if (c['isGroup'] != true)
-                  {
-                    if (c['is_custom'] == true && c['linked_user_id'] == null)
-                      'custom_friend_id': c['id'].toString()
-                    else
-                      'user_id': (c['linked_user_id'] ?? c['id']).toString(),
-                    'share_amount': perPerson,
-                    'paid_amount': 0.0,
-                    'settled': false,
-                  },
-            ];
-            await OfflineQueueService.instance.enqueue('create_expense', {
-              'expense': {
-                'description': _descriptionController.text.trim(),
-                'total_amount': totalAmt,
-                'currency': currencyCode,
-                'date': _selectedDate.toIso8601String(),
-                'created_by': user.id,
-                'group_id': _activeGroupId,
-                'category_id': _getCategoryId(_selectedCategory),
-                'split_type': _getSplitTypeString(_splitType),
-                'created_at': nowIso,
-                'updated_at': nowIso,
-              },
-              'participants': offlineParts,
-            });
-            _isDiscardedOrSaved = true;
-            await ExpenseDraftService.clearDraft();
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content:
-                      Text('Saved offline — will sync when connection returns'),
-                ),
-              );
-              Navigator.pop(context, true);
-              return;
-            }
-          }
-        }
-
-        if (mounted) {
-          setState(() => _isSaving = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error saving expense: $e')),
-          );
-        }
-      }
-    }
-  }
-
-  Future<bool> _ensureCustomFriendProfileExists(
-      String customFriendId, String name) async {
+    final parts = _localParticipants(user.id);
+    final SplitResult split;
     try {
-      final existing = await _supabase
-          .from('profiles')
-          .select('id')
-          .eq('id', customFriendId)
-          .maybeSingle();
-      if (existing != null) return true;
-
-      final safeName = name.replaceAll(' ', '').toLowerCase();
-      final profileData = {
-        'id': customFriendId,
-        'username':
-            'custom_${safeName}_${customFriendId.replaceAll('-', '').substring(0, 4)}',
-        'full_name': name,
-        'updated_at': DateTime.now().toIso8601String(),
-        'currency': 'INR',
-        'avatar_url': null,
-        'website': null,
-      };
-      await _supabase.from('profiles').insert(profileData);
-      return true;
-    } catch (e) {
-      LoggerService.warning(
-          'Cannot create shadow profile for custom friend: $e');
-      return false;
-    }
-  }
-
-  Future<void> _saveExpenseParticipants({
-    required int expenseId,
-    required String currentUserId,
-    required double totalAmount,
-    required SplitType splitType,
-    required List<Map<String, dynamic>> selectedContacts,
-    required Map<String, String> manualAmounts,
-    required Map<String, String> percentageAmounts,
-    required String currencyCode,
-    int? groupId,
-  }) async {
-    final String effectivePayerId =
-        _payerId == 'you' ? currentUserId : _payerId;
-
-    // 1. Gather all participant IDs, separating registered users from unlinked custom friends
-    final Set<String> registeredParticipantIds = {currentUserId};
-    final List<Map<String, dynamic>> unlinkedCustomFriends = [];
-
-    for (final contact in selectedContacts) {
-      if (contact['isGroup'] == true) {
-        final gId = contact['id'];
-        final members = await _supabase
-            .from('group_members')
-            .select('user_id')
-            .eq('group_id', gId);
-        for (final m in members) {
-          final uid = m['user_id'] as String?;
-          if (uid != null && uid.isNotEmpty) {
-            registeredParticipantIds.add(uid);
-          }
-        }
-      } else {
-        final isCustom = contact['is_custom'] == true;
-        final linkedId = contact['linked_user_id']?.toString();
-
-        if (isCustom && (linkedId == null || linkedId.isEmpty)) {
-          final customFriendId = contact['id'].toString();
-          final hasProfile = await _ensureCustomFriendProfileExists(
-            customFriendId,
-            contact['name']?.toString() ?? 'Friend',
-          );
-          if (hasProfile) {
-            registeredParticipantIds.add(customFriendId);
-          } else {
-            unlinkedCustomFriends.add(contact);
-          }
-        } else {
-          final uid = (isCustom && linkedId != null)
-              ? linkedId
-              : contact['id'].toString();
-          registeredParticipantIds.add(uid);
-        }
-      }
+      split = _computeSplit(parts.map((p) => p.key).toList());
+    } on SplitValidationException catch (e) {
+      _showSaveError(e.message);
+      return;
     }
 
-    // Participants come from the individually selected members in
-    // `selectedContacts` (so excluding a group member is respected while
-    // still tagging the expense with `group_id`).
-
-    // All distinct participants list (registered + unlinked custom)
-    final allParticipantsList = [
-      ...registeredParticipantIds
-          .map((id) => {'id': id, 'is_custom_unlinked': false}),
-      ...unlinkedCustomFriends.map((c) => {
-            'id': c['id'].toString(),
-            'is_custom_unlinked': true,
-            'name': c['name'] ?? 'Friend',
-          }),
-    ];
-
-    final int count = allParticipantsList.length;
-    final Map<String, double> userShares = {};
-
-    switch (splitType) {
-      case SplitType.equal:
-        final perPerson = count > 0 ? totalAmount / count : 0.0;
-        for (final p in allParticipantsList) {
-          userShares[p['id'] as String] = perPerson;
-        }
-        break;
-
-      case SplitType.manual:
-        double totalAssigned = 0.0;
-        for (final p in allParticipantsList) {
-          final id = p['id'] as String;
-          if (id == currentUserId) continue;
-          final amount = double.tryParse(manualAmounts[id] ?? '0') ?? 0.0;
-          userShares[id] = amount;
-          totalAssigned += amount;
-        }
-        final yourAmt = double.tryParse(manualAmounts['you'] ?? '') ??
-            (totalAmount - totalAssigned);
-        userShares[currentUserId] = yourAmt;
-        break;
-
-      case SplitType.percentage:
-        for (final p in allParticipantsList) {
-          final id = p['id'] as String;
-          if (id == currentUserId) continue;
-          final pct = double.tryParse(percentageAmounts[id] ?? '0') ?? 0.0;
-          userShares[id] = (pct / 100.0) * totalAmount;
-        }
-        final yourPct = double.tryParse(percentageAmounts['you'] ?? '0') ?? 0.0;
-        userShares[currentUserId] = (yourPct / 100.0) * totalAmount;
-        break;
-    }
-
-    // Build userPaid mapping
-    final Map<String, double> userPaid = {};
-    if (_isMultiplePayers) {
-      userPaid[currentUserId] = _payerAmounts['you'] ?? 0.0;
-      for (final contact in selectedContacts) {
-        final id = contact['id'].toString();
-        final isCustom = contact['is_custom'] == true;
-        final linkedId = contact['linked_user_id']?.toString();
-        final actualId = (isCustom && linkedId != null && linkedId.isNotEmpty)
-            ? linkedId
-            : id;
-        final amt = _payerAmounts[id] ?? _payerAmounts[actualId] ?? 0.0;
-        userPaid[actualId] = amt;
-      }
-    } else {
-      for (final p in allParticipantsList) {
-        final id = p['id'] as String;
-        userPaid[id] = (id == effectivePayerId) ? totalAmount : 0.0;
-      }
-    }
-
-    // Build participant rows for registered users + online custom_friend_id rows
-    final participants = <Map<String, dynamic>>[
-      for (final uid in registeredParticipantIds)
-        {
-          'expense_id': expenseId,
-          'user_id': uid,
-          'share_amount': userShares[uid] ?? 0.0,
-          'paid_amount': userPaid[uid] ?? 0.0,
-          'settled': false,
-        },
-    ];
-
-    // Try inserting unlinked custom friends into expense_participants online
-    // via custom_friend_id; if the column isn't migrated yet, fall back cleanly.
-    final customRows = [
-      for (final cf in unlinkedCustomFriends)
-        {
-          'expense_id': expenseId,
-          'custom_friend_id': cf['id'].toString(),
-          'share_amount': userShares[cf['id'].toString()] ?? 0.0,
-          'paid_amount': userPaid[cf['id'].toString()] ?? 0.0,
-          'settled': false,
-        },
-    ];
-
-    if (participants.isNotEmpty) {
-      await _supabase.from('expense_participants').insert(participants);
-
-      // Notify every other registered participant about this expense split
-      final actorName =
-          app_notif.NotificationService.currentUserDisplayName(_supabase);
-      final currencySymbol =
-          Provider.of<CurrencyProvider>(context, listen: false).currencySymbol;
-      final desc = _descriptionController.text.trim().isNotEmpty
-          ? _descriptionController.text.trim()
-          : 'Expense';
-      final isEdit = widget.editingExpense != null;
-      await app_notif.NotificationService().notifyUsersBatch(
-        recipientUserIds: registeredParticipantIds,
-        type: isEdit ? 'expense_edited' : 'expense_added',
-        relatedEntityId: expenseId,
-        relatedEntityType: 'expense',
-        contentBuilder: (uid) {
-          final share = userShares[uid] ?? 0.0;
-          return isEdit
-              ? '$actorName updated "$desc" ($currencySymbol${totalAmount.toStringAsFixed(2)}) — your share: $currencySymbol${share.toStringAsFixed(2)}'
-              : '$actorName added "$desc" ($currencySymbol${totalAmount.toStringAsFixed(2)}) — your share: $currencySymbol${share.toStringAsFixed(2)}';
-        },
-      );
-    }
-    bool customInsertedOnline = false;
-    if (customRows.isNotEmpty) {
-      try {
-        await _supabase.from('expense_participants').insert(customRows);
-        customInsertedOnline = true;
-      } catch (e) {
-        LoggerService.warning(
-            'custom_friend_id online insert fell back to local cache: $e');
-      }
-    }
-
-    // Calculate net positions for all participants
-    // net = paid - share
-    // If net > 0: Creditor (they are owed money)
-    // If net < 0: Debtor (they owe money)
-    final Map<String, double> creditors = {};
-    final Map<String, double> debtors = {};
-
-    for (final p in allParticipantsList) {
-      final id = p['id'] as String;
-      final paid = userPaid[id] ?? 0.0;
-      final share = userShares[id] ?? 0.0;
-      final net = paid - share;
-
-      if (net > 0.005) {
-        creditors[id] = net;
-      } else if (net < -0.005) {
-        debtors[id] = -net;
-      }
-    }
-
-    final double totalCredit =
-        creditors.values.fold(0.0, (sum, val) => sum + val);
-
-    final Set<String> unlinkedCustomIds =
-        unlinkedCustomFriends.map((c) => c['id'].toString()).toSet();
-
-    if (totalCredit > 0.005) {
-      for (final debtorEntry in debtors.entries) {
-        final debtorId = debtorEntry.key;
-        final debt = debtorEntry.value;
-
-        for (final creditorEntry in creditors.entries) {
-          final creditorId = creditorEntry.key;
-          final credit = creditorEntry.value;
-
-          // Proportional share of debt: amount debtor owes creditor
-          final amountOwed = (debt * credit) / totalCredit;
-          if (amountOwed <= 0.005) continue;
-
-          if (debtorId == currentUserId) {
-            // Current user owes creditor
-            if (unlinkedCustomIds.contains(creditorId)) {
-              await CustomFriendBalanceService.adjustBalance(
-                customFriendId: creditorId,
-                deltaAmount: -amountOwed,
-              );
-            }
-          } else if (creditorId == currentUserId) {
-            // Debtor owes current user
-            if (unlinkedCustomIds.contains(debtorId)) {
-              await CustomFriendBalanceService.adjustBalance(
-                customFriendId: debtorId,
-                deltaAmount: amountOwed,
-              );
-            }
-          }
-        }
-      }
-    }
-
-    // Only mirror to local CustomFriendBalanceService if DB custom_friend_id wasn't inserted
-    if (!customInsertedOnline) for (final cf in unlinkedCustomFriends) {
-      final cfId = cf['id'].toString();
-      final share = userShares[cfId] ?? 0.0;
-      final paid = userPaid[cfId] ?? 0.0;
-      final userPaidAmount = userPaid[currentUserId] ?? 0.0;
-      final paidByYou = userPaidAmount >= totalAmount - 0.01;
-
-      await CustomFriendBalanceService.recordParticipation(
-        expenseId: expenseId,
-        customFriendId: cfId,
-        description: _descriptionController.text.trim().isNotEmpty
-            ? _descriptionController.text.trim()
-            : 'Expense',
-        totalAmount: totalAmount,
-        friendShare: share,
-        paidByYou: paidByYou,
-        date: _selectedDate,
-        payerId: _isMultiplePayers
-            ? 'multiple'
-            : (_payerId == 'you' ? currentUserId : _payerId),
-        paidAmount: paid,
-      );
-    }
-
-    LoggerService.info(
-        'Successfully added participants and balances for expense $expenseId');
-  }
-
-  Future<void> _ensureUserProfileExists(String userId) async {
-    try {
-      LoggerService.info('Checking if profile exists for user ID: $userId');
-
-      // Check if profile exists
-      final response = await Supabase.instance.client
-          .from('profiles')
-          .select()
-          .eq('id', userId)
-          .maybeSingle();
-
-      if (response == null) {
-        LoggerService.info('Profile not found, creating new profile');
-
-        // Create profile with required fields
-        final profileData = {
-          'id': userId,
-          'username': userId.substring(0, 8),
-          'full_name': 'User',
-          'updated_at': DateTime.now().toIso8601String(),
-          'currency': 'INR',
-          'avatar_url': null,
-          'website': null,
-          'email': Supabase.instance.client.auth.currentUser?.email,
-        };
-
-        await _supabase.from('profiles').insert(profileData);
-        LoggerService.info('Profile created successfully');
-      } else {
-        LoggerService.info('Profile already exists for user: $userId');
-      }
-    } catch (e) {
-      LoggerService.error('Error ensuring profile exists', e);
-      throw Exception('Failed to create user profile: $e');
-    }
-  }
-
-  int? _getCategoryId(String? categoryName) {
-    if (categoryName == null) return null;
-
-    final Map<String, int> categoryMap = {
-      'Food & Drinks': 1,
-      'Transportation': 2,
-      'Entertainment': 3,
-      'Shopping': 4,
-      'Utilities': 5,
-      'Rent': 6,
-      'Other': 7,
+    final isEdit = widget.editingExpense != null;
+    final description = _descriptionController.text.trim();
+    final totalAmount = Money.fromCents(split.totalCents);
+    final currencyCode = _currencyCode;
+    final expensePayload = <String, dynamic>{
+      'description': description,
+      'total_amount': totalAmount,
+      'currency': currencyCode,
+      'date': _selectedDate.toIso8601String(),
+      'group_id': _activeGroupId,
+      'category_id': _getCategoryId(_selectedCategory),
+      'split_type': _getSplitTypeString(_splitType),
     };
 
-    return categoryMap[categoryName] ?? 7; // Default to 'Other'
+    setState(() => _isSaving = true);
+    final expenseProvider =
+        Provider.of<ExpenseProvider>(context, listen: false);
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
+
+    try {
+      await _ensureUserProfileExists(user.id);
+
+      // Name-only friends that already have (or can get) a shadow profile are
+      // stored by user id, matching how their earlier expenses were stored.
+      final resolved = <_SplitParticipant>[];
+      for (final p in parts) {
+        if (p.customFriendId != null &&
+            await CustomFriendIdentity.ensureShadowProfile(
+                p.customFriendId!, p.name)) {
+          resolved.add(p.asRegistered());
+        } else {
+          resolved.add(p);
+        }
+      }
+
+      // Upload receipt image if one was attached/scanned and not yet uploaded
+      if (_receiptImageFile != null && await _receiptImageFile!.exists()) {
+        try {
+          final uploaded =
+              await _receiptService.uploadReceipt(_receiptImageFile!);
+          if (uploaded != null) {
+            _currentReceiptId = uploaded.id;
+            expensePayload['receipt_image_url'] = uploaded.imageUrl;
+          }
+        } catch (e) {
+          LoggerService.warning('Receipt upload skipped: $e');
+        }
+      }
+
+      final expenseId = await ExpenseWriteService.save(
+        expense: expensePayload,
+        participants: _participantRows(resolved, split),
+        expenseId: widget.editingExpense?.id,
+        clientId: isEdit ? null : _clientId,
+      );
+
+      await _afterExpenseSaved(
+        expenseId: expenseId,
+        isEdit: isEdit,
+        description: description,
+        totalAmount: totalAmount,
+        currencyCode: currencyCode,
+        participants: resolved,
+        split: split,
+        currentUserId: user.id,
+      );
+
+      _isDiscardedOrSaved = true;
+      _debounceTimer?.cancel();
+      if (!isEdit) await ExpenseDraftService.clearDraft();
+
+      // Keep the loader up until the previous screen's data is current.
+      try {
+        await Future.wait([
+          expenseProvider.fetchExpenses(force: true),
+          expenseProvider.fetchUserOverallBalances(force: true),
+          friendProvider.fetchFriendsAndRequests(force: true),
+        ]);
+      } catch (_) {}
+
+      HapticFeedback.mediumImpact();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(isEdit ? 'Expense updated' : 'Expense saved')));
+      Navigator.pop(context, true);
+    } catch (e) {
+      LoggerService.error('Error saving expense', e);
+      if (ExpenseWriteService.isNetworkError(e)) {
+        // Queue exactly what the user entered: same split, payers, currency,
+        // and the same client id, so a create that actually reached the
+        // server before the connection dropped is not inserted twice.
+        await OfflineQueueService.instance.enqueue(
+          isEdit ? 'update_expense' : 'create_expense',
+          {
+            if (isEdit) 'expense_id': widget.editingExpense!.id,
+            if (!isEdit) 'client_id': _clientId,
+            'expense': expensePayload,
+            'participants': _participantRows(parts, split),
+          },
+        );
+        _isDiscardedOrSaved = true;
+        if (!isEdit) await ExpenseDraftService.clearDraft();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Saved offline — will sync when connection returns'),
+        ));
+        Navigator.pop(context, true);
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      final msg = e is PostgrestException ? e.message : e.toString();
+      _showSaveError('Could not save expense: $msg');
+    }
   }
+
+  /// Follow-up work once the expense is safely stored. Each step is
+  /// best-effort: a failure here must not make a saved expense look unsaved.
+  Future<void> _afterExpenseSaved({
+    required int expenseId,
+    required bool isEdit,
+    required String description,
+    required double totalAmount,
+    required String currencyCode,
+    required List<_SplitParticipant> participants,
+    required SplitResult split,
+    required String currentUserId,
+  }) async {
+    if (_currentReceiptId != null) {
+      try {
+        await _receiptService.linkReceiptToExpense(
+            _currentReceiptId!, expenseId);
+      } catch (e) {
+        LoggerService.warning('Receipt link failed: $e');
+      }
+    }
+
+    try {
+      final recipients = participants
+          .where((p) => p.userId != null && p.userId != currentUserId)
+          .toList();
+      if (recipients.isNotEmpty) {
+        final actorName =
+            app_notif.NotificationService.currentUserDisplayName(_supabase);
+        final shareByUser = {
+          for (final p in recipients) p.userId!: split.share(p.key),
+        };
+        final desc = description.isNotEmpty ? description : 'Expense';
+        await app_notif.NotificationService().notifyUsersBatch(
+          recipientUserIds: shareByUser.keys,
+          type: isEdit ? 'expense_edited' : 'expense_added',
+          relatedEntityId: expenseId,
+          relatedEntityType: 'expense',
+          contentBuilder: (uid) {
+            final total = CurrencyProvider.formatAmountIn(totalAmount, currencyCode);
+            final share =
+                CurrencyProvider.formatAmountIn(shareByUser[uid] ?? 0.0, currencyCode);
+            return isEdit
+                ? '$actorName updated "$desc" ($total) — your share: $share'
+                : '$actorName added "$desc" ($total) — your share: $share';
+          },
+        );
+      }
+    } catch (e) {
+      LoggerService.warning('Expense notifications failed: $e');
+    }
+
+    try {
+      await ExpenseDraftService.saveBillEntriesForExpense(
+          expenseId, _billEntries);
+      await ActivityLogService.log(
+        entityType: 'expense',
+        entityId: expenseId,
+        action: isEdit ? 'edit' : 'create',
+        summary:
+            '${isEdit ? 'Edited' : 'Added'} "$description" (${CurrencyProvider.formatAmountIn(totalAmount, currencyCode)})',
+      );
+    } catch (e) {
+      LoggerService.warning('Post-save bookkeeping failed: $e');
+    }
+  }
+
+  Future<void> _ensureUserProfileExists(String userId) =>
+      _contacts.ensureProfileExists(userId);
+
+  int? _getCategoryId(String? categoryName) =>
+      ExpenseCategory.fromLabel(categoryName)?.id;
+}
+
+class _SplitParticipant {
+  final String key;
+  final String name;
+  final String? userId;
+  final String? customFriendId;
+
+  const _SplitParticipant({
+    required this.key,
+    required this.name,
+    this.userId,
+    this.customFriendId,
+  });
+
+  /// The same person stored by their shadow-profile user id.
+  _SplitParticipant asRegistered() => _SplitParticipant(
+      key: key, name: name, userId: customFriendId ?? userId);
 }

@@ -1,8 +1,12 @@
 import 'package:flutter/services.dart' show rootBundle;
 
-/// Loads environment variables from compile-time `--dart-define` /
-/// `--dart-define-from-file=.env` first, falling back to the bundled `.env`
-/// asset so plain `flutter run` / `flutter build` works without extra flags.
+/// Loads the public Supabase settings from compile-time `--dart-define`
+/// first, falling back to the bundled `.env.public` asset so plain
+/// `flutter run` works without extra flags.
+///
+/// Only public values belong in `.env.public` (it ships inside the app).
+/// Server secrets such as the Gemini key live in Supabase secrets and are
+/// used by Edge Functions, never by the app.
 class EnvConfig {
   EnvConfig._();
 
@@ -12,9 +16,6 @@ class EnvConfig {
   static const String _defineSupabaseAnonKey = String.fromEnvironment(
     'SUPABASE_ANON_KEY',
   );
-  static const String _defineGeminiApiKey = String.fromEnvironment(
-    'GEMINI_API_KEY',
-  );
 
   static const String _defaultSupabaseUrl =
       'https://jdopfszmrrcdghgaowme.supabase.co';
@@ -23,7 +24,7 @@ class EnvConfig {
 
   static Future<void> load() async {
     try {
-      final raw = await rootBundle.loadString('.env');
+      final raw = await rootBundle.loadString('.env.public');
       for (final line in raw.split(RegExp(r'\r?\n'))) {
         final trimmed = line.trim();
         if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
@@ -54,10 +55,5 @@ class EnvConfig {
   static String get supabaseAnonKey {
     if (_defineSupabaseAnonKey.isNotEmpty) return _defineSupabaseAnonKey;
     return _env['SUPABASE_ANON_KEY'] ?? '';
-  }
-
-  static String get geminiApiKey {
-    if (_defineGeminiApiKey.isNotEmpty) return _defineGeminiApiKey;
-    return _env['GEMINI_API_KEY'] ?? '';
   }
 }

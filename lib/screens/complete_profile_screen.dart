@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart'; // For currency list
 import '../providers/user_provider.dart';
 import '../theme/theme.dart';
+import '../services/friendly_error.dart';
 
 class CompleteProfileScreen extends StatefulWidget {
   const CompleteProfileScreen({super.key});
@@ -68,7 +69,7 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
       }
     } catch (e) {
       setState(() {
-        _errorMessage = 'Error updating profile: ${e.toString()}';
+        _errorMessage = friendlyError(e, fallback: "Couldn't update your profile. Please try again.");
       });
     } finally {
       if (mounted) {

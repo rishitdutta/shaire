@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/auth_service.dart';
 import '../theme/theme.dart';
+import '../services/friendly_error.dart';
 
 class AuthScreen extends StatefulWidget {
   final bool isSignUp;
@@ -16,6 +17,17 @@ class AuthScreen extends StatefulWidget {
 
 class _AuthScreenState extends State<AuthScreen> {
   final _formKey = GlobalKey<FormState>();
+
+  // Validation messages stay hidden until the first submit attempt.
+  AutovalidateMode _autovalidate = AutovalidateMode.disabled;
+
+  bool _validateForm() {
+    final ok = _formKey.currentState?.validate() ?? false;
+    if (!ok && _autovalidate == AutovalidateMode.disabled) {
+      setState(() => _autovalidate = AutovalidateMode.onUserInteraction);
+    }
+    return ok;
+  }
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _usernameController = TextEditingController();
@@ -80,7 +92,7 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _signUp() async {
-    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (!_validateForm()) return;
 
     final email = _emailController.text.trim();
     final password = _passwordController.text;
@@ -140,7 +152,7 @@ class _AuthScreenState extends State<AuthScreen> {
             content: Text(
               isAlreadyRegistered
                   ? 'This email is already registered. Please sign in instead.'
-                  : e.message,
+                  : friendlyError(e),
             ),
             backgroundColor: isAlreadyRegistered
                 ? Colors.orange.shade800
@@ -161,7 +173,7 @@ class _AuthScreenState extends State<AuthScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error: $e'),
+            content: Text(friendlyError(e)),
             backgroundColor: AppSemanticColors.negativeFill,
           ),
         );
@@ -172,7 +184,7 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _signIn() async {
-    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (!_validateForm()) return;
 
     FocusScope.of(context).unfocus();
     setState(() => _isLoading = true);
@@ -187,7 +199,7 @@ class _AuthScreenState extends State<AuthScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
+          SnackBar(content: Text(friendlyError(e))),
         );
       }
     } finally {
@@ -235,7 +247,7 @@ class _AuthScreenState extends State<AuthScreen> {
               // Form fields — inline validation instead of error SnackBars
               Form(
                 key: _formKey,
-                autovalidateMode: AutovalidateMode.onUserInteraction,
+                autovalidateMode: _autovalidate,
                 child: Column(
                   children: [
                     if (_isSignUp)
@@ -565,7 +577,7 @@ class _ForgotPasswordSheetState extends State<_ForgotPasswordSheet> {
         setState(() {
           _isLoading = false;
           _errorMessage =
-              e is AuthException ? e.message : 'Error sending reset email: $e';
+              friendlyError(e);
         });
       }
     }
@@ -623,7 +635,7 @@ class _ForgotPasswordSheetState extends State<_ForgotPasswordSheet> {
         setState(() {
           _isLoading = false;
           _errorMessage =
-              e is AuthException ? e.message : 'Error resetting password: $e';
+              friendlyError(e);
         });
       }
     }
@@ -1010,7 +1022,7 @@ class _SetNewPasswordSheetState extends State<_SetNewPasswordSheet> {
         setState(() {
           _isLoading = false;
           _errorMessage =
-              e is AuthException ? e.message : 'Error updating password: $e';
+              friendlyError(e);
         });
       }
     }

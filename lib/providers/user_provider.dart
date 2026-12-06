@@ -1,14 +1,34 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dart:convert';
 import '../services/logger_service.dart';
+import '../services/session_service.dart';
 
 class UserProvider extends ChangeNotifier {
   final SupabaseClient _supabase = Supabase.instance.client;
   Map<String, dynamic>? _userData;
   bool _isLoading = false;
   DateTime? _lastFetched;
+
+  UserProvider() {
+    // Storage is already cleared by SessionService; drop the in-memory copy.
+    _sessionSub = SessionService.instance.userChanged.listen((_) {
+      _userData = null;
+      _lastFetched = null;
+      notifyListeners();
+    });
+  }
+
+  StreamSubscription<String?>? _sessionSub;
+
+  @override
+  void dispose() {
+    _sessionSub?.cancel();
+    super.dispose();
+  }
 
   // Getters
   Map<String, dynamic>? get userData => _userData;

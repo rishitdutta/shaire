@@ -26,6 +26,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
   bool _isLoading = true;
   bool _hasLoadedOnce = false;
   double _expenseChangePercent = 0;
+  // A "-100%" against an empty week is noise, not a trend.
+  bool _hasThisWeekSpend = false;
   List<List<double>> _weeklyExpensesData = [];
   List<String> _weekLabels = [];
   int _currentWeekIndex = 0;
@@ -107,7 +109,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
 
       // Fetch predictions in the background without blocking the expenses UI
       if (predictionProvider.needsRefresh) {
-        predictionProvider.fetchPredictions(expenseProvider.expenses.where((e) => e.splitType != 'settlement').toList());
+        predictionProvider.fetchPredictions(expenseProvider.mySpending());
       }
     } catch (e) {
       LoggerService.error(
@@ -130,7 +132,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
           Provider.of<PredictionProvider>(context, listen: false);
       await expenseProvider.fetchExpenses(force: true);
 
-      await predictionProvider.fetchPredictions(expenseProvider.expenses.where((e) => e.splitType != 'settlement').toList(),
+      await predictionProvider.fetchPredictions(expenseProvider.mySpending(),
           forceRefresh: true);
 
       if (!mounted) return;
@@ -142,9 +144,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
   }
 
   void _processExpensesData(List<Expense> allExpenses) {
+    // Spending means your own share of each bill (what Splitwise shows), not
+    // the whole bill, and only in your currency: amounts in different
+    // currencies can't be added up.
+    final expenseProvider =
+        Provider.of<ExpenseProvider>(context, listen: false);
+    final home = CurrencyProvider.homeCode;
     final expenses = allExpenses
-        .where((e) => e.splitType != 'settlement')
+        .where((e) => !e.isSettlement && e.currency == home)
         .toList();
+    double spent(Expense e) => expenseProvider.myShareOf(e);
     _lastProcessedExpenses = expenses;
     final now = DateTime.now();
 
@@ -169,12 +178,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
       final weekDiff = _getWeekDifference(expense.date, now);
       if (weekDiff >= -2 && weekDiff <= 0) {
         final index = weekDiff + 2; // Convert to array index (0-2)
-        weeklyData[index] += expense.totalAmount;
+        weeklyData[index] += spent(expense);
       }
     }
 
     // Calculate week-over-week change percentage
-    if (weeklyData[1] > 0) {
+    _hasThisWeekSpend = weeklyData[2] > 0;
+    if (weeklyData[1] > 0 && _hasThisWeekSpend) {
       _expenseChangePercent =
           ((weeklyData[2] - weeklyData[1]) / weeklyData[1]) * 100;
     } else {
@@ -227,9 +237,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
     double totalAmount = 0;
     for (var expense in expenses) {
       String category = _getCategoryName(expense.categoryId);
-      categoryTotals.update(category, (val) => val + expense.totalAmount,
-          ifAbsent: () => expense.totalAmount);
-      totalAmount += expense.totalAmount;
+      final amount = spent(expense);
+      if (amount <= 0) continue;
+      categoryTotals.update(category, (val) => val + amount,
+          ifAbsent: () => amount);
+      totalAmount += amount;
     }
 
     _cachedCategories = categoryTotals.entries.map((entry) {
@@ -263,7 +275,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
     _lowestCategory = lowCat;
 
     // Precompute recent expenses (top 5 sorted by date)
-    _cachedRecentExpenses = (List<Expense>.from(expenses)
+    _cachedRecentExpenses = (allExpenses.where((e) => !e.isSettlement).toList()
           ..sort((a, b) => b.date.compareTo(a.date)))
         .take(5)
         .toList();
@@ -338,7 +350,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
                   onPressed: () {
                     final expenses =
                         Provider.of<ExpenseProvider>(context, listen: false)
-                            .expenses;
+                            .mySpending();
                     predictionProvider.fetchPredictions(expenses,
                         forceRefresh: true);
                   },
@@ -575,7 +587,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
                 // Allows the refresh gesture even if content is short.
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: Padding(
-                  padding: const EdgeInsets.all(16.0),
+                  padding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 116.0),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -878,6 +890,38 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
 
   Widget _buildExpenseChangeSummary(
       BuildContext context, CurrencyProvider currencyProvider) {
+    if (!_hasThisWeekSpend || _expenseChangePercent == 0) {
+      final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+      return Card(
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('This Week vs Last Week',
+                        style: Theme.of(context).textTheme.titleMedium),
+                    const SizedBox(height: 8),
+                    Text(
+                      _hasThisWeekSpend
+                          ? 'No change from last week'
+                          : 'No spending yet this week',
+                      style: TextStyle(color: muted),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.trending_flat, color: muted, size: 36),
+            ],
+          ),
+        ),
+      );
+    }
     final bool isPositive = _expenseChangePercent >= 0;
     final String changeText = isPositive
         ? '+${_expenseChangePercent.toStringAsFixed(1)}%'
@@ -1002,7 +1046,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
               ),
             ),
             Text(
-              currencyProvider.format(amount),
+              currencyProvider.formatIn(amount, expense.currency),
               style: const TextStyle(
                 fontWeight: FontWeight.bold,
               ),

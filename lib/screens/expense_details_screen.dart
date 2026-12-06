@@ -8,24 +8,16 @@ import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
-import '../providers/expense_provider.dart';
-import '../providers/friend_provider.dart';
-import '../providers/expense_provider.dart';
-import '../providers/friend_provider.dart';
-import '../providers/expense_provider.dart';
-import '../providers/friend_provider.dart';
-import '../providers/expense_provider.dart';
-import '../providers/friend_provider.dart';
 import '../providers/user_provider.dart';
 import '../services/activity_log_service.dart';
-import '../services/activity_log_service.dart';
 import '../services/custom_friend_balance_service.dart';
-import 'add_expense_screen.dart';
 import 'add_expense_screen.dart';
 import '../services/logger_service.dart';
 import '../services/pdf_service.dart';
 import '../theme/theme.dart';
 import '../widgets/receipt_scanner_section.dart';
+import '../services/num_parse.dart';
+import '../services/friendly_error.dart';
 
 class _ParticipantItem {
   final String id;
@@ -157,8 +149,8 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
             list.add(_ParticipantItem(
               id: effectiveId,
               name: name,
-              shareAmount: _toDouble(p['share_amount']),
-              paidAmount: _toDouble(p['paid_amount']),
+              shareAmount: asDouble(p['share_amount']),
+              paidAmount: asDouble(p['paid_amount']),
               isYou: isYou,
               isCustom: isCustom,
             ));
@@ -189,12 +181,12 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                 orElse: () => {},
               );
               if (match.isNotEmpty) {
-                final share = _toDouble(match['friend_share']);
+                final share = asDouble(match['friend_share']);
                 final paidByYou = match['paid_by_you'] == true;
 
                 double paidAmount = 0.0;
                 if (match['paid_amount'] != null) {
-                  paidAmount = _toDouble(match['paid_amount']);
+                  paidAmount = asDouble(match['paid_amount']);
                 } else if (match['payer_id'] != null) {
                   paidAmount = (match['payer_id'].toString() == cfId)
                       ? widget.expense.totalAmount
@@ -300,11 +292,6 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
     return 'User';
   }
 
-  static double _toDouble(dynamic value) {
-    if (value == null) return 0.0;
-    if (value is num) return value.toDouble();
-    return double.tryParse(value.toString()) ?? 0.0;
-  }
 
   Future<void> _deleteExpense() async {
     final confirm = await showDialog<bool>(
@@ -350,9 +337,11 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
     } else {
       setState(() => _isDeleting = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-              'Could not delete expense (permission denied or RLS blocked).'),
+            expProvider.lastDeleteError ??
+                'Could not delete expense (permission denied or RLS blocked).',
+          ),
         ),
       );
     }
@@ -361,8 +350,6 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
   Future<void> _downloadPdf() async {
     setState(() => _isDownloadingPdf = true);
     try {
-      final currencyProvider =
-          Provider.of<CurrencyProvider>(context, listen: false);
       final currentUserName = _getCurrentUserName();
       final payers = _participants.where((p) => p.paidAmount > 0.01).toList();
       String effectivePayerName;
@@ -431,7 +418,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
         merchantName: widget.expense.categoryName,
         date: widget.expense.date,
         totalAmount: widget.expense.totalAmount,
-        currencySymbol: currencyProvider.currencySymbol,
+        currencySymbol: CurrencyProvider.symbolFor(widget.expense.currency),
         splitType: widget.expense.splitType,
         billEntries: entries,
         participantShares: participantShares,
@@ -443,7 +430,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to generate PDF: $e'),
+            content: Text('Failed to generate PDF: ${friendlyError(e)}'),
             backgroundColor: AppSemanticColors.negativeFill,
           ),
         );
@@ -501,47 +488,16 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
             tooltip: 'Download / Print PDF',
             onPressed: _isDownloadingPdf ? null : _downloadPdf,
           ),
-          if (widget.expense.splitType != 'settlement')
+          if (!widget.expense.isSettlement)
             IconButton(
               icon: const Icon(Icons.edit_outlined),
               tooltip: 'Edit Expense',
               onPressed: () async {
                 final initialParts = _participants
-                    .where((p) => !p.isYou)
                     .map((p) => {
                           'id': p.id,
                           'name': p.name,
-                          'is_custom': p.isCustom,
-                          'isGroup': false,
-                          'share_amount': p.shareAmount,
-                          'paid_amount': p.paidAmount,
-                        })
-                    .toList();
-                final changed = await Navigator.push<bool>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AddExpenseScreen(
-                      editingExpense: widget.expense,
-                      initialParticipants: initialParts,
-                      groupId: widget.expense.groupId,
-                    ),
-                  ),
-                );
-                if (changed == true && mounted) {
-                  Navigator.pop(context, true);
-                }
-              },
-            ),
-          if (widget.expense.splitType != 'settlement')
-            IconButton(
-              icon: const Icon(Icons.edit_outlined),
-              tooltip: 'Edit Expense',
-              onPressed: () async {
-                final initialParts = _participants
-                    .where((p) => !p.isYou)
-                    .map((p) => {
-                          'id': p.id,
-                          'name': p.name,
+                          'is_you': p.isYou,
                           'is_custom': p.isCustom,
                           'isGroup': false,
                           'share_amount': p.shareAmount,
@@ -596,7 +552,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                       radius: 30,
                       backgroundColor: colorScheme.primaryContainer,
                       child: Icon(
-                        widget.expense.splitType == 'settlement'
+                        widget.expense.isSettlement
                             ? Icons.handshake
                             : _getCategoryIcon(widget.expense.categoryName),
                         size: 32,
@@ -613,7 +569,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      currencyProvider.format(widget.expense.totalAmount),
+                      currencyProvider.formatIn(widget.expense.totalAmount, widget.expense.currency),
                       style: theme.textTheme.headlineMedium?.copyWith(
                         fontWeight: FontWeight.bold,
                         color: colorScheme.primary,
@@ -650,8 +606,9 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                         ),
                         Chip(
                           avatar: const Icon(Icons.pie_chart_outline, size: 16),
-                          label: Text(
-                              widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : widget.expense.splitType == 'settlement' ? 'SETTLEMENT' : '${widget.expense.splitType.toUpperCase()} SPLIT'),
+                          label: Text(widget.expense.isSettlement
+                              ? 'SETTLEMENT'
+                              : '${widget.expense.splitType.toUpperCase()} SPLIT'),
                           visualDensity: VisualDensity.compact,
                         ),
                         Chip(
@@ -792,8 +749,8 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                                     ),
                                     Text(
                                       isPayer
-                                          ? 'Paid ${currencyProvider.format(p.paidAmount)} · Share: ${currencyProvider.format(p.shareAmount)}'
-                                          : 'Share: ${currencyProvider.format(p.shareAmount)}',
+                                          ? 'Paid ${currencyProvider.formatIn(p.paidAmount, widget.expense.currency)} · Share: ${currencyProvider.formatIn(p.shareAmount, widget.expense.currency)}'
+                                          : 'Share: ${currencyProvider.formatIn(p.shareAmount, widget.expense.currency)}',
                                       style:
                                           theme.textTheme.bodySmall?.copyWith(
                                         color: colorScheme.onSurfaceVariant,
@@ -803,7 +760,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                                 ),
                               ),
                               Text(
-                                currencyProvider.format(p.shareAmount),
+                                currencyProvider.formatIn(p.shareAmount, widget.expense.currency),
                                 style: const TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 15,

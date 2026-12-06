@@ -78,47 +78,40 @@ void main() {
     });
   });
 
-  group('Custom friend settle-up (recordSettlement)', () {
-    setUp(() => SharedPreferences.setMockInitialValues({}));
+  group('Leftover on-device name-only friend data', () {
+    const date = '2026-01-02T10:00:00.000';
+    setUp(() => SharedPreferences.setMockInitialValues({
+          'custom_friend_balance_cf2': '{"youOwe":0.0,"youAreOwed":0.0}',
+          'custom_friend_expenses_cf2':
+              '[{"expense_id":0,"description":"Settlement — UPI","total_amount":200.0,'
+                  '"friend_share":0.0,"your_share":0.0,"paid_by_you":true,'
+                  '"is_settlement":true,"date":"$date"}]',
+          'custom_friend_balance_cf3': '{"youOwe":5.0,"youAreOwed":0.0}',
+          'unrelated_key': 'x',
+        }));
 
-    test('adjusts balance and writes a visible history entry', () async {
-      await CustomFriendBalanceService.recordSettlement(
-        customFriendId: 'cf1',
-        friendName: 'Alex',
-        amount: 50,
-        youPaid: true,
-      );
-
-      // youPaid=true moves the net toward "they owe you" (+50 from zero).
-      final balance = await CustomFriendBalanceService.getBalance('cf1');
-      expect(balance['youAreOwed'], 50.0);
-      expect(balance['youOwe'], 0.0);
-
-      final history = await CustomFriendBalanceService.getExpenses('cf1');
-      expect(history, hasLength(1));
-      expect(history.first['is_settlement'], true);
-      expect(history.first['total_amount'], 50.0);
-      expect(history.first['paid_by_you'], true);
-      expect(history.first['description'], contains('Settlement'));
+    test('lists every friend with data still on the device', () async {
+      expect(await CustomFriendBalanceService.friendIdsWithLocalData(),
+          {'cf2', 'cf3'});
     });
 
-    test('theyPaid direction reduces what you are owed', () async {
-      final balance = await CustomFriendBalanceService.getBalance('cf1');
-      expect(balance['youAreOwed'], 0.0);
-
-      await CustomFriendBalanceService.recordSettlement(
-        customFriendId: 'cf1',
-        friendName: 'Alex',
-        amount: 30,
-        youPaid: false,
-        note: 'cash at dinner',
+    test('removeSettlement deletes the entry and reverses balance', () async {
+      final removed = await CustomFriendBalanceService.removeSettlement(
+        customFriendId: 'cf2',
+        dateIso: date,
+        amount: 200.0,
+        paidByYou: true,
       );
+      expect(removed, isTrue);
+      final bal = await CustomFriendBalanceService.getBalance('cf2');
+      expect(bal['youOwe'], 200.0);
+      expect(
+          (await CustomFriendBalanceService.getExpenses('cf2')).isEmpty, isTrue);
+    });
 
-      final after = await CustomFriendBalanceService.getBalance('cf1');
-      expect(after['youOwe'], 30.0);
-
-      final history = await CustomFriendBalanceService.getExpenses('cf1');
-      expect(history.first['description'], contains('cash at dinner'));
+    test('clearFriendData removes only that friend', () async {
+      await CustomFriendBalanceService.clearFriendData('cf2');
+      expect(await CustomFriendBalanceService.friendIdsWithLocalData(), {'cf3'});
     });
   });
 }

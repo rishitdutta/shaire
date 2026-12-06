@@ -16,7 +16,7 @@ class ActivityLogService {
     required String summary,
     Map<String, dynamic>? diff,
   }) async {
-    final now = DateTime.now().toIso8601String();
+    final now = DateTime.now().toUtc().toIso8601String();
     String? userId;
     try {
       userId = Supabase.instance.client.auth.currentUser?.id;
@@ -54,18 +54,24 @@ class ActivityLogService {
     }
   }
 
+  static String _dedupeKey(Map<String, dynamic> m) {
+    final dt = DateTime.tryParse(m['created_at']?.toString() ?? '')?.toUtc();
+    final sec = dt != null
+        ? (dt.millisecondsSinceEpoch ~/ 1000).toString()
+        : (m['created_at']?.toString() ?? '');
+    return '${m['entity_type']}_${m['entity_id']}_${m['action']}_$sec';
+  }
+
   static Future<List<Map<String, dynamic>>> fetchAllLogs() async {
     final Map<String, Map<String, dynamic>> merged = {};
 
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_localKey);
-      if (raw != null && raw.isNotEmpty) {
+      if (raw != null && raw.isEmpty == false) {
         for (final item in jsonDecode(raw) as List) {
           final m = Map<String, dynamic>.from(item as Map);
-          final key =
-              '${m['entity_type']}_${m['entity_id']}_${m['action']}_${m['created_at']}';
-          merged[key] = m;
+          merged[_dedupeKey(m)] = m;
         }
       }
     } catch (_) {}
@@ -80,16 +86,19 @@ class ActivityLogService {
             .limit(100);
         for (final item in remote) {
           final m = Map<String, dynamic>.from(item);
-          final key =
-              '${m['entity_type']}_${m['entity_id']}_${m['action']}_${m['created_at']}';
-          merged[key] = m;
+          merged[_dedupeKey(m)] = m;
         }
       }
     } catch (_) {}
 
     final list = merged.values.toList()
-      ..sort((a, b) => (b['created_at']?.toString() ?? '')
-          .compareTo(a['created_at']?.toString() ?? ''));
+      ..sort((a, b) {
+        final da = DateTime.tryParse(a['created_at']?.toString() ?? '')?.toUtc();
+        final db = DateTime.tryParse(b['created_at']?.toString() ?? '')?.toUtc();
+        if (da != null && db != null) return db.compareTo(da);
+        return (b['created_at']?.toString() ?? '')
+            .compareTo(a['created_at']?.toString() ?? '');
+      });
     return list;
   }
 

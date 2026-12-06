@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/user_provider.dart';
+import '../services/friendly_error.dart';
 
 class AddFriendDialog extends StatefulWidget {
   final bool defaultNameOnly;
@@ -85,7 +86,7 @@ class _AddFriendDialogState extends State<AddFriendDialog> {
       if (mounted) {
         setState(() {
           _isSubmitting = false;
-          _errorMessage = e.toString().replaceFirst('Exception: ', '');
+          _errorMessage = friendlyError(e);
         });
       }
     }

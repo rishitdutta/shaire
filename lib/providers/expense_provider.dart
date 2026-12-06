@@ -3,14 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/expense.dart';
+import '../database/notifications.dart' as app_notif;
+import '../providers/currency_provider.dart';
 import '../services/activity_log_service.dart';
-import '../services/activity_log_service.dart';
+import '../services/balance_service.dart';
 import '../services/custom_friend_balance_service.dart';
-import '../services/offline_queue_service.dart';
 import '../services/offline_queue_service.dart';
 import '../services/data_cache.dart';
 import '../services/logger_service.dart';
 import '../services/realtime_service.dart';
+import '../services/session_service.dart';
+import '../services/supabase_batch.dart';
+import '../services/friendly_error.dart';
 
 class ExpenseProvider with ChangeNotifier {
   final SupabaseClient supabase = Supabase.instance.client;
@@ -22,17 +26,59 @@ class ExpenseProvider with ChangeNotifier {
   double _youOwe = 0.0;
   final Map<int, bool> _didUserPayByExpenseId = {};
   final Map<int, Set<String>> _participantIdsByExpenseId = {};
+  final Map<int, double> _myShareByExpenseId = {};
+  final Set<int> _hasParticipantRows = {};
+
+  /// The signed-in user's own share of [expense], which is what spending
+  /// charts should count (not the whole bill). 0 when they are not part of
+  /// the split; the full total only for old rows with no participants.
+  double myShareOf(Expense expense) {
+    final share = _myShareByExpenseId[expense.id];
+    if (share != null) return share;
+    return _hasParticipantRows.contains(expense.id) ? 0.0 : expense.totalAmount;
+  }
+
+  /// What the user spent: their share of each non-settlement expense in
+  /// their own currency, as Expense objects whose total is that share (for
+  /// charts and spending predictions).
+  List<Expense> mySpending() {
+    final home = CurrencyProvider.homeCode;
+    return [
+      for (final e in _expenses)
+        if (!e.isSettlement && e.currency == home && myShareOf(e) > 0)
+          Expense.fromJson({...e.toJson(), 'total_amount': myShareOf(e)}),
+    ];
+  }
+  final Map<int, String> _payerLabelByExpenseId = {};
+  String? _lastDeleteError;
 
   List<Expense> get expenses => _expenses;
   bool get isLoading => _isLoading;
   int get lastInsertedId => _lastInsertedId;
+  /// Headline totals, in [balanceCurrency].
   double get youGet => _youGet;
   double get youOwe => _youOwe;
+
+  /// Currency of [youGet]/[youOwe]: the user's own when they have balances
+  /// in it, otherwise the currency with the most outstanding.
+  String get balanceCurrency => _balanceCurrency;
+  String _balanceCurrency = CurrencyProvider.homeCode;
+
+  /// Every currency's totals; balances in different currencies are never
+  /// added together.
+  Map<String, ({double youGet, double youOwe})> get totalsByCurrency =>
+      _totalsByCurrency;
+  Map<String, ({double youGet, double youOwe})> _totalsByCurrency = {};
   String? get currentUserId => supabase.auth.currentUser?.id;
+  String? get lastDeleteError => _lastDeleteError;
 
   bool didCurrentUserPay(Expense expense) =>
       _didUserPayByExpenseId[expense.id] ??
       (expense.createdBy == currentUserId);
+
+  String payerLabelFor(Expense expense) =>
+      _payerLabelByExpenseId[expense.id] ??
+      (didCurrentUserPay(expense) ? 'You paid' : 'Someone paid');
 
   Map<int, Set<String>> get participantIdsByExpense =>
       _participantIdsByExpenseId;
@@ -52,7 +98,7 @@ class ExpenseProvider with ChangeNotifier {
       ttl: _cacheTtl,
       force: force,
       fetch: _fetchExpensesFromNetwork,
-    );
+    ).catchError((Object _) => false);
   }
 
   Future<void> _fetchExpensesFromNetwork() async {
@@ -91,12 +137,9 @@ class ExpenseProvider with ChangeNotifier {
             .where((id) => !myIds.contains(id))
             .toList();
         if (sharedIds.isNotEmpty) {
-          sharedRows = (await supabase
-                  .from('expenses')
-                  .select('*')
-                  .inFilter('id', sharedIds)
-                  .order('date', ascending: false))
-              .cast<Map<String, dynamic>>();
+          sharedRows = await SupabaseBatch.inChunks(
+              sharedIds,
+              (c) => supabase.from('expenses').select('*').inFilter('id', c));
         }
       } catch (e) {
         // Union failed (e.g. permissions on expense_participants) — the old
@@ -114,19 +157,38 @@ class ExpenseProvider with ChangeNotifier {
 
       _didUserPayByExpenseId.clear();
       _participantIdsByExpenseId.clear();
+      _payerLabelByExpenseId.clear();
+      _myShareByExpenseId.clear();
+      _hasParticipantRows.clear();
       if (_expenses.isNotEmpty) {
         try {
           final expIds = _expenses.map((e) => e.id).toList();
-          final payerRows = await supabase
-              .from('expense_participants')
-              .select('expense_id, user_id, paid_amount')
-              .inFilter('expense_id', expIds);
+          final payerRows = await SupabaseBatch.inChunks(
+              expIds,
+              (c) => supabase
+                  .from('expense_participants')
+                  .select(
+                      'expense_id, user_id, custom_friend_id, share_amount, paid_amount')
+                  .inFilter('expense_id', c));
+
+          final Map<int, List<Map<String, dynamic>>> payersByExp = {};
+          final Set<String> otherUserIds = {};
+          final Set<String> otherCustomIds = {};
+
           for (final r in payerRows) {
             final eid = r['expense_id'] as int;
             final uid = r['user_id']?.toString();
+            final cfId = r['custom_friend_id']?.toString();
             if (uid != null && uid.isNotEmpty) {
               (_participantIdsByExpenseId[eid] ??= {}).add(uid);
             }
+            if (uid == user.id) {
+              final share = r['share_amount'];
+              _myShareByExpenseId[eid] = share is num
+                  ? share.toDouble()
+                  : (double.tryParse('$share') ?? 0.0);
+            }
+            _hasParticipantRows.add(eid);
             final paid = r['paid_amount'] is num
                 ? (r['paid_amount'] as num).toDouble()
                 : (double.tryParse(r['paid_amount'].toString()) ?? 0.0);
@@ -135,6 +197,72 @@ class ExpenseProvider with ChangeNotifier {
               _didUserPayByExpenseId[eid] = true;
             } else {
               _didUserPayByExpenseId.putIfAbsent(eid, () => false);
+              if (uid != null && uid.isNotEmpty) {
+                otherUserIds.add(uid);
+              } else if (cfId != null && cfId.isNotEmpty) {
+                otherCustomIds.add(cfId);
+              }
+            }
+            (payersByExp[eid] ??= []).add({
+              'uid': uid,
+              'cfId': cfId,
+              'isYou': uid == user.id,
+            });
+          }
+
+          final Map<String, String> names = {};
+          if (otherUserIds.isNotEmpty) {
+            try {
+              final profs = await supabase
+                  .from('profiles')
+                  .select('id, full_name, username')
+                  .inFilter('id', otherUserIds.toList());
+              for (final p in profs) {
+                final fn = (p['full_name'] as String?)?.trim();
+                final un = (p['username'] as String?)?.trim();
+                names[p['id'].toString()] = (fn != null && fn.isNotEmpty)
+                    ? fn
+                    : (un != null && un.isNotEmpty ? un : 'Someone');
+              }
+            } catch (_) {}
+          }
+          if (otherCustomIds.isNotEmpty) {
+            try {
+              final cfs = await supabase
+                  .from('custom_friends')
+                  .select('id, name')
+                  .inFilter('id', otherCustomIds.toList());
+              for (final c in cfs) {
+                names['cf:${c['id']}'] =
+                    (c['name'] ?? 'Someone').toString().trim();
+              }
+            } catch (_) {}
+          }
+
+          for (final entry in payersByExp.entries) {
+            final labels = <String>[];
+            for (final p in entry.value) {
+              if (p['isYou'] == true) {
+                labels.add('You');
+              } else {
+                final uid = p['uid']?.toString();
+                final cfId = p['cfId']?.toString();
+                final n = uid != null && uid.isNotEmpty
+                    ? (names[uid] ?? 'Someone')
+                    : (cfId != null && cfId.isNotEmpty
+                        ? (names['cf:$cfId'] ?? 'Someone')
+                        : 'Someone');
+                if (!labels.contains(n)) labels.add(n);
+              }
+            }
+            if (labels.length == 1) {
+              _payerLabelByExpenseId[entry.key] = '${labels.first} paid';
+            } else if (labels.length == 2) {
+              _payerLabelByExpenseId[entry.key] =
+                  '${labels[0]} & ${labels[1]} paid';
+            } else if (labels.length > 2) {
+              _payerLabelByExpenseId[entry.key] =
+                  '${labels.length} people paid';
             }
           }
         } catch (e) {
@@ -142,8 +270,10 @@ class ExpenseProvider with ChangeNotifier {
         }
       }
     } catch (error) {
+      // Keep showing the last good list (offline, for example) and leave the
+      // cache stale so the next visit retries.
       LoggerService.error('Error fetching expenses', error);
-      _expenses = []; // Reset to empty list on error
+      rethrow;
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -161,27 +291,24 @@ class ExpenseProvider with ChangeNotifier {
       fetch: () async {
         _groupExpenseCache[key] = await _fetchGroupExpensesFromNetwork(groupId);
       },
-    );
+    ).catchError((Object e) {
+      LoggerService.error('Error fetching group expenses', e);
+      return false;
+    });
     return _groupExpenseCache[key] ?? const [];
   }
 
   final Map<String, List<Expense>> _groupExpenseCache = {};
 
+  /// Errors propagate: [fetchGroupExpenses] keeps the last good list.
   Future<List<Expense>> _fetchGroupExpensesFromNetwork(int groupId) async {
-    try {
-      LoggerService.info('Fetching expenses for group: $groupId');
-
-      final response = await supabase
-          .from('expenses')
-          .select('*')
-          .eq('group_id', groupId)
-          .order('date', ascending: false);
-
-      return response.map<Expense>((json) => Expense.fromJson(json)).toList();
-    } catch (error) {
-      LoggerService.error('Error fetching group expenses', error);
-      return [];
-    }
+    LoggerService.info('Fetching expenses for group: $groupId');
+    final response = await supabase
+        .from('expenses')
+        .select('*')
+        .eq('group_id', groupId)
+        .order('date', ascending: false);
+    return response.map<Expense>((json) => Expense.fromJson(json)).toList();
   }
 
   /// Fetch a single expense by ID
@@ -272,53 +399,65 @@ class ExpenseProvider with ChangeNotifier {
   /// Batch-delete expenses by IDs, returning how many were actually deleted.
   Future<int> deleteExpenses(List<int> ids) async {
     if (ids.isEmpty) return 0;
+    _lastDeleteError = null;
     try {
       _isLoading = true;
       notifyListeners();
 
-      Set<int> deletedIds = {};
-      bool rpcHandled = false;
-
+      // Snapshot expense metadata & registered participant IDs before deleting
+      // so we can notify the other person(s) once the deletion succeeds.
+      final Map<int, Map<String, dynamic>> metaByExpId = {};
+      final Map<int, Set<String>> recipientsByExpId = {};
       try {
-        final rpcRes = await supabase.rpc(
-          'delete_expenses_for_user',
-          params: {'p_expense_ids': ids},
-        );
-        if (rpcRes is List) {
-          deletedIds = rpcRes
+        final expRows = await supabase
+            .from('expenses')
+            .select('id, description, total_amount, currency, group_id')
+            .inFilter('id', ids);
+        for (final row in expRows) {
+          final eid = (row['id'] as num?)?.toInt();
+          if (eid != null) {
+            metaByExpId[eid] = Map<String, dynamic>.from(row);
+          }
+        }
+        final partRows = await supabase
+            .from('expense_participants')
+            .select('expense_id, user_id')
+            .inFilter('expense_id', ids);
+        for (final row in partRows) {
+          final eid = (row['expense_id'] as num?)?.toInt();
+          final uid = row['user_id']?.toString();
+          if (eid != null && uid != null && uid.isNotEmpty) {
+            recipientsByExpId.putIfAbsent(eid, () => {}).add(uid);
+          }
+        }
+      } catch (e) {
+        LoggerService.warning(
+            'Could not snapshot participants before expense delete: $e');
+      }
+
+      final rpcRes = await supabase.rpc(
+        'delete_expenses_for_user',
+        params: {'p_expense_ids': ids},
+      );
+      final Set<int> deletedIds = rpcRes is List
+          ? rpcRes
               .map<int>((r) => r is Map
                   ? (r['deleted_id'] as num).toInt()
                   : (r as num).toInt())
-              .toSet();
-        }
-        rpcHandled = true;
-      } on PostgrestException catch (e) {
-        if (!e.message.contains('delete_expenses_for_user')) {
-          LoggerService.error('delete_expenses_for_user RPC error', e);
-        }
-      } catch (e) {
-        LoggerService.warning('delete_expenses_for_user RPC fallback: $e');
-      }
-
-      if (!rpcHandled) {
-        // Delete the parent expense directly (relying on ON DELETE CASCADE)
-        // rather than stripping participants first if expenses RLS rejects it.
-        final deleted = await supabase
-            .from('expenses')
-            .delete()
-            .inFilter('id', ids)
-            .select('id');
-        deletedIds =
-            deleted.map<int>((r) => (r['id'] as num).toInt()).toSet();
-      }
-
-      // Also remove from any local unlinked custom-friend history/balances.
-      await CustomFriendBalanceService.removeExpensesByIds(ids.toSet());
+              .toSet()
+          : <int>{};
 
       if (deletedIds.isNotEmpty) {
+        // Also remove from any local unlinked custom-friend history/balances.
+        await CustomFriendBalanceService.removeExpensesByIds(deletedIds);
         _expenses.removeWhere((e) => deletedIds.contains(e.id));
         DataCache.instance.invalidate(_cacheKey);
         DataCache.instance.invalidate(_balanceCacheKey);
+
+        final actorName =
+            app_notif.NotificationService.currentUserDisplayName(supabase);
+        final notifService = app_notif.NotificationService();
+
         for (final did in deletedIds) {
           ActivityLogService.log(
             entityType: 'expense',
@@ -326,9 +465,40 @@ class ExpenseProvider with ChangeNotifier {
             action: 'delete',
             summary: 'Deleted expense #$did',
           );
+
+          final recipients = recipientsByExpId[did];
+          if (recipients != null && recipients.isNotEmpty) {
+            final meta = metaByExpId[did];
+            final desc = (meta?['description'] ?? 'an expense').toString();
+            final rawAmt = meta?['total_amount'];
+            final amt = rawAmt is num
+                ? rawAmt.toDouble()
+                : double.tryParse(rawAmt?.toString() ?? '');
+            final currency = (meta?['currency'] ?? '').toString().trim();
+            final amountSuffix = (amt != null && amt > 0)
+                ? ' (${currency.isNotEmpty ? '$currency ' : ''}${amt.toStringAsFixed(2)})'
+                : '';
+            final groupId = (meta?['group_id'] as num?)?.toInt();
+
+            await notifService.notifyUsersBatch(
+              recipientUserIds: recipients,
+              type: 'expense_deleted',
+              relatedEntityId: groupId ?? did,
+              relatedEntityType: groupId != null ? 'group' : 'expense_deleted',
+              contentBuilder: (_) =>
+                  '$actorName deleted "$desc"$amountSuffix',
+            );
+          }
         }
+      } else {
+        _lastDeleteError =
+            'Could not delete expense (0 rows matched by delete_expenses_for_user).';
       }
       return deletedIds.length;
+    } on PostgrestException catch (e) {
+      _lastDeleteError = friendlyError(e);
+      LoggerService.error('delete_expenses_for_user RPC error', e);
+      return 0;
     } catch (error) {
       final msg = error.toString().toLowerCase();
       if (msg.contains('socketexception') ||
@@ -340,6 +510,7 @@ class ExpenseProvider with ChangeNotifier {
         _expenses.removeWhere((e) => ids.contains(e.id));
         return ids.length;
       }
+      _lastDeleteError = error.toString();
       LoggerService.error('Error batch-deleting expenses', error);
       return 0;
     } finally {
@@ -366,7 +537,7 @@ class ExpenseProvider with ChangeNotifier {
       ttl: _cacheTtl,
       force: force,
       fetch: _fetchOverallBalancesFromNetwork,
-    );
+    ).catchError((Object _) => false);
     return {'youGet': _youGet, 'youOwe': _youOwe};
   }
 
@@ -375,73 +546,61 @@ class ExpenseProvider with ChangeNotifier {
     if (user == null) return;
 
     try {
-      final raw = await supabase.rpc('get_user_overall_balances');
-      Map<String, dynamic>? row;
-      if (raw is List && raw.isNotEmpty) {
-        row = Map<String, dynamic>.from(raw.first as Map);
-      } else if (raw is Map) {
-        row = Map<String, dynamic>.from(raw);
+      // Same per-person, per-currency balances the friends list shows, so
+      // the home totals always equal the sum of what each person owes.
+      final nets = await BalanceService.instance.fetch(force: true);
+      _totalsByCurrency = BalanceService.totalsByCurrency(nets);
+      final home = CurrencyProvider.homeCode;
+      if (_totalsByCurrency.containsKey(home) || _totalsByCurrency.isEmpty) {
+        _balanceCurrency = home;
+      } else {
+        final sorted = _totalsByCurrency.entries.toList()
+          ..sort((a, b) => (b.value.youGet + b.value.youOwe)
+              .compareTo(a.value.youGet + a.value.youOwe));
+        _balanceCurrency = sorted.first.key;
       }
-      double totalGet = row != null ? _parseDouble(row['you_get']) : 0.0;
-      double totalOwe = row != null ? _parseDouble(row['you_owe']) : 0.0;
-
-      // Also include unlinked name-only custom friend balances stored locally
-      // (skipping any that already have a shadow profile counted by the RPC).
-      try {
-        final customRes = await supabase
-            .from('custom_friends')
-            .select('id, linked_user_id')
-            .eq('user_id', user.id);
-        final unlinkedIds = customRes
-            .where((c) => c['linked_user_id'] == null)
-            .map((c) => c['id'].toString())
-            .toList();
-        Set<String> shadowProfileIds = {};
-        if (unlinkedIds.isNotEmpty) {
-          try {
-            final profRes = await supabase
-                .from('profiles')
-                .select('id')
-                .inFilter('id', unlinkedIds);
-            shadowProfileIds =
-                profRes.map((p) => p['id'].toString()).toSet();
-          } catch (_) {}
-        }
-        for (final cid in unlinkedIds) {
-          if (shadowProfileIds.contains(cid)) continue;
-          final bal = await CustomFriendBalanceService.getBalance(cid);
-          totalGet += bal['youAreOwed'] ?? 0.0;
-          totalOwe += bal['youOwe'] ?? 0.0;
-        }
-      } catch (e) {
-        LoggerService.warning('Could not include custom friend balances: $e');
-      }
-
-      _youGet = totalGet;
-      _youOwe = totalOwe;
+      _youGet = _totalsByCurrency[_balanceCurrency]?.youGet ?? 0.0;
+      _youOwe = _totalsByCurrency[_balanceCurrency]?.youOwe ?? 0.0;
       notifyListeners();
     } catch (e) {
       LoggerService.error('Error calculating overall balances', e);
+      rethrow; // Keep the last totals; retry on the next visit.
     }
   }
 
-
-  static double _parseDouble(dynamic value) {
-    if (value == null) return 0.0;
-    if (value is num) return value.toDouble();
-    return double.tryParse(value.toString()) ?? 0.0;
-  }
 
   // ── Realtime: invalidate + refetch when any relevant table changes ──────
 
   StreamSubscription<String>? _realtimeSub;
 
+  StreamSubscription<String?>? _sessionSub;
+
+  /// Drops everything belonging to the previous account.
+  void _resetForNewUser() {
+    _expenses = [];
+    _didUserPayByExpenseId.clear();
+    _participantIdsByExpenseId.clear();
+    _payerLabelByExpenseId.clear();
+    _myShareByExpenseId.clear();
+    _hasParticipantRows.clear();
+    _groupExpenseCache.clear();
+    _youGet = 0.0;
+    _youOwe = 0.0;
+    _totalsByCurrency = {};
+    _balanceCurrency = CurrencyProvider.homeCode;
+    _lastDeleteError = null;
+    notifyListeners();
+  }
+
   ExpenseProvider() {
+    _sessionSub =
+        SessionService.instance.userChanged.listen((_) => _resetForNewUser());
     _realtimeSub = RealtimeService.instance.changes.listen((table) {
-      if (const {'expenses', 'expense_participants', 'payments', 'balances'}
+      if (const {'expenses', 'expense_participants', 'payments'}
           .contains(table)) {
         DataCache.instance.invalidate(_cacheKey);
         DataCache.instance.invalidate(_balanceCacheKey);
+        DataCache.instance.invalidate(BalanceService.cacheKey);
         _groupExpenseCache.clear();
         fetchExpenses(force: true);
         fetchUserOverallBalances(force: true);
@@ -452,6 +611,7 @@ class ExpenseProvider with ChangeNotifier {
   @override
   void dispose() {
     _realtimeSub?.cancel();
+    _sessionSub?.cancel();
     super.dispose();
   }
 }

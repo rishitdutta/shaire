@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.5.4
@@ -33,6 +33,7 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_image_compress: ^2.4.0
+  flutter_local_notifications: ^18.0.1
   flutter_svg: ^2.0.17
   google_fonts: ^6.2.1
   http: ^1.2.0
@@ -40,6 +41,8 @@ dependencies:
   intl: ^0.20.2
   line_awesome_flutter: ^3.0.1
   logger: ^2.5.0
+  ota_update: ^7.0.0
+  package_info_plus: ^8.0.0
   path: ^1.9.1
   path_provider: ^2.1.5
   provider: ^6.1.2
@@ -68,7 +71,9 @@ flutter:
 
   # To add assets to your application, add an assets section, like this:
   assets:
-    - .env
+    # Public Supabase values only (URL + anon key). Never bundle .env: anything
+    # in an asset can be read out of the installed app.
+    - .env.public
     - assets/images/logo.png
     - assets/images/logo.svg
     - assets/images/logo_text.svg

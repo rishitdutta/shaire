@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart' hide Notification;
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/expense.dart';
 import '../database/notifications.dart';
+import '../providers/friend_provider.dart';
 import '../screens/expense_details_screen.dart';
+import '../screens/friend_details_screen.dart';
+import '../screens/group_details_screen.dart';
+import '../services/friendly_error.dart';
 
 class NotificationsSheet extends StatefulWidget {
   const NotificationsSheet({super.key});
@@ -37,7 +42,12 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
       _future = Future.error('Not signed in');
       return;
     }
-    _future = _service.fetchRecentForUser(user.id);
+    _future = _service.fetchRecentForUser(user.id).then((list) {
+      if (list.any((n) => !n.isRead)) {
+        _service.markAllReadForUser(user.id);
+      }
+      return list;
+    });
   }
 
   Future<void> _refresh() async {
@@ -64,11 +74,171 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
     } catch (_) {}
   }
 
+  Future<String?> _resolveFriendIdFromNotification(Notification n) async {
+    final me = Supabase.instance.client.auth.currentUser?.id;
+    if (n.relatedEntityType == 'expense' && n.relatedEntityId != null) {
+      try {
+        final parts = await Supabase.instance.client
+            .from('expense_participants')
+            .select('user_id')
+            .eq('expense_id', n.relatedEntityId!);
+        for (final p in parts) {
+          final uid = p['user_id']?.toString();
+          if (uid != null && uid.isNotEmpty && uid != me) {
+            return uid;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return null;
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
+    if (friendProvider.friends.isEmpty) {
+      await friendProvider.fetchFriendsAndRequests();
+    }
+    final lowerContent = n.content.toLowerCase();
+    for (final f in friendProvider.friends) {
+      final fullName = (f['full_name'] ?? '').toString().trim().toLowerCase();
+      final username = (f['username'] ?? '').toString().trim().toLowerCase();
+      if ((fullName.isNotEmpty && lowerContent.contains(fullName)) ||
+          (username.isNotEmpty && lowerContent.contains(username))) {
+        return (f['linked_user_id'] ?? f['id']).toString();
+      }
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findPendingRequestFor(Notification n) {
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
+    for (final req in friendProvider.pendingReceived) {
+      if (n.relatedEntityId != null &&
+          req['friendship_id'] == n.relatedEntityId) {
+        return req;
+      }
+      final sender = req['sender_profile'] as Map<String, dynamic>? ?? {};
+      final fullName =
+          (sender['full_name'] ?? '').toString().trim().toLowerCase();
+      final username =
+          (sender['username'] ?? '').toString().trim().toLowerCase();
+      final lower = n.content.toLowerCase();
+      if ((fullName.isNotEmpty && lower.contains(fullName)) ||
+          (username.isNotEmpty && lower.contains(username))) {
+        return req;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _respondToInvite(Notification n, bool accept) async {
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
+    if (friendProvider.pendingReceived.isEmpty) {
+      await friendProvider.fetchFriendsAndRequests(force: true);
+    }
+    final req = _findPendingRequestFor(n);
+    if (req == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Invite is no longer pending.')),
+        );
+      }
+      return;
+    }
+    try {
+      await friendProvider.respondToFriendRequest(
+        req['friendship_id'] as int,
+        accept,
+      );
+      if (!n.isRead) {
+        await _service.markRead(n.id);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(accept ? 'Friend request accepted!' : 'Invite declined'),
+        ),
+      );
+      await _refresh();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not respond to invite: ${friendlyError(e)}')),
+        );
+      }
+    }
+  }
+
   Future<void> _onNotificationTap(Notification n) async {
     if (!n.isRead) {
       await _service.markRead(n.id);
       _refresh();
     }
+
+    if (n.type == 'payment_recorded' ||
+        n.type == 'payment' ||
+        n.type == 'settle_reminder' ||
+        n.type == 'friend_accepted') {
+      final fid = await _resolveFriendIdFromNotification(n);
+      if (fid != null && mounted) {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => FriendDetailsScreen(friendId: fid),
+          ),
+        );
+        return;
+      }
+    }
+
+    if (n.type == 'friend_request') {
+      final friendProvider =
+          Provider.of<FriendProvider>(context, listen: false);
+      if (friendProvider.pendingReceived.isEmpty) {
+        await friendProvider.fetchFriendsAndRequests(force: true);
+      }
+      final req = _findPendingRequestFor(n);
+      if (req != null && mounted) {
+        final sender = req['sender_profile'] as Map<String, dynamic>? ?? {};
+        final senderName =
+            (sender['full_name'] ?? sender['username'] ?? 'Someone').toString();
+        final accept = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Friend Request'),
+            content: Text('Accept friend request from $senderName?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Decline'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Accept'),
+              ),
+            ],
+          ),
+        );
+        if (accept != null && mounted) {
+          await _respondToInvite(n, accept);
+        }
+        return;
+      }
+    }
+
+    if ((n.type == 'group' ||
+            n.type == 'group_activity' ||
+            n.type == 'group_added' ||
+            n.relatedEntityType == 'group') &&
+        n.relatedEntityId != null &&
+        mounted) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => GroupDetailsScreen(groupId: n.relatedEntityId!),
+        ),
+      );
+      return;
+    }
+
     if (n.relatedEntityType == 'expense' && n.relatedEntityId != null) {
       try {
         final row = await Supabase.instance.client
@@ -94,6 +264,8 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
       case 'expense_added':
       case 'expense_edited':
         return Icons.receipt_long;
+      case 'expense_deleted':
+        return Icons.delete_outline;
       case 'payment_recorded':
       case 'payment':
         return Icons.handshake_outlined;
@@ -273,9 +445,48 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                                     : FontWeight.w600,
                               ),
                             ),
-                            subtitle: Text(_relativeTime(n.createdAt),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant)),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(_relativeTime(n.createdAt),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                        color: theme
+                                            .colorScheme.onSurfaceVariant)),
+                                if (n.type == 'friend_request' &&
+                                    _findPendingRequestFor(n) != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        FilledButton.tonal(
+                                          style: FilledButton.styleFrom(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 12),
+                                          ),
+                                          onPressed: () =>
+                                              _respondToInvite(n, true),
+                                          child: const Text('Accept'),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        OutlinedButton(
+                                          style: OutlinedButton.styleFrom(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 12),
+                                          ),
+                                          onPressed: () =>
+                                              _respondToInvite(n, false),
+                                          child: const Text('Decline'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
                             trailing: n.isRead
                                 ? null
                                 : Container(

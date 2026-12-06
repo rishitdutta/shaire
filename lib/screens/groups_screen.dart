@@ -12,6 +12,7 @@ import '../widgets/friend_quick_action_modal.dart';
 import '../theme/theme.dart';
 import 'friend_details_screen.dart';
 import 'group_details_screen.dart';
+import '../services/friendly_error.dart';
 
 class GroupsScreen extends StatefulWidget {
   const GroupsScreen({super.key});
@@ -104,7 +105,7 @@ class _GroupsScreenState extends State<GroupsScreen>
               Tab(text: 'GROUPS'),
             ],
             indicatorColor: onPrimaryColor,
-            dividerColor: onPrimaryColor,
+            dividerColor: Colors.transparent,
             labelColor: onPrimaryColor,
             unselectedLabelColor: onPrimaryColor.withAlpha((0.7 * 255).round()),
           ),
@@ -231,7 +232,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                         friendProvider.fetchFriendsAndRequests(force: true),
                     child: ListView.builder(
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.only(bottom: 80),
+                      padding: const EdgeInsets.only(bottom: 116),
                     itemCount: itemCount,
                     itemBuilder: (_, index) {
                       final item = displayItems[index];
@@ -305,7 +306,7 @@ class _GroupsScreenState extends State<GroupsScreen>
 
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
-                                        SnackBar(content: Text('Error: $e')),
+                                        SnackBar(content: Text(friendlyError(e))),
                                       );
                                     }
                                   },
@@ -339,7 +340,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                                           .addPostFrameCallback((_) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
-                                          SnackBar(content: Text('Error: $e')),
+                                          SnackBar(content: Text(friendlyError(e))),
                                         );
                                       });
                                     }
@@ -391,7 +392,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                                 } catch (e) {
                                   if (!mounted) return;
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('Error: $e')),
+                                    SnackBar(content: Text(friendlyError(e))),
                                   );
                                 }
                               },
@@ -409,6 +410,15 @@ class _GroupsScreenState extends State<GroupsScreen>
                         final youGet = balance['youAreOwed'] ?? 0.0;
                         final youOwe = balance['youOwe'] ?? 0.0;
                         final netBalance = youGet - youOwe;
+                        final balanceCurrency =
+                            friendProvider.friendBalanceCurrency(friendId);
+                        final otherCurrencies =
+                            currencyProvider.otherCurrenciesLabel(
+                                friendProvider.friendNets[friendId] ?? const {},
+                                balanceCurrency);
+                        final extra = otherCurrencies.isEmpty
+                            ? ''
+                            : ' · $otherCurrencies';
                         final displayName =
                             item['full_name'] ?? item['username'] ?? 'Unknown';
 
@@ -459,7 +469,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                             ),
                             subtitle: (netBalance > 0
                                 ? Text(
-                                    'You get ${currencyProvider.format(netBalance)}',
+                                    'You get ${currencyProvider.formatIn(netBalance, balanceCurrency)}$extra',
                                     style: TextStyle(
                                         color:
                                             AppSemanticColors.positive(context),
@@ -467,7 +477,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                                   )
                                 : netBalance < 0
                                     ? Text(
-                                        'You owe ${currencyProvider.format(netBalance.abs())}',
+                                        'You owe ${currencyProvider.formatIn(netBalance.abs(), balanceCurrency)}$extra',
                                         style: TextStyle(
                                             color: AppSemanticColors.negative(
                                                 context),
@@ -818,7 +828,7 @@ class _GroupsScreenState extends State<GroupsScreen>
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error leaving group: $e')),
+          SnackBar(content: Text('Error leaving group: ${friendlyError(e)}')),
         );
       }
     }
@@ -862,7 +872,7 @@ class _GroupsScreenState extends State<GroupsScreen>
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error updating group: $e')),
+          SnackBar(content: Text('Error updating group: ${friendlyError(e)}')),
         );
       }
     }
@@ -903,7 +913,7 @@ class _GroupsScreenState extends State<GroupsScreen>
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error deleting group: $e')),
+          SnackBar(content: Text('Error deleting group: ${friendlyError(e)}')),
         );
       }
     }
