@@ -82,9 +82,15 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
           case OtaStatus.INTERNAL_ERROR:
           case OtaStatus.DOWNLOAD_ERROR:
           case OtaStatus.CHECKSUM_ERROR:
+          case OtaStatus.INSTALLATION_ERROR:
             setState(() {
               _downloading = false;
               _errorText = 'Update failed (${event.value ?? event.status.name}).';
+            });
+            break;
+          case OtaStatus.CANCELED:
+            setState(() {
+              _downloading = false;
             });
             break;
           default:
@@ -159,7 +165,13 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
               ),
             if (_downloading) ...[
               const SizedBox(height: 14),
-              LinearProgressIndicator(value: _progress),
+              LinearProgressIndicator(
+                value: _progress,
+                minHeight: 6,
+                borderRadius: BorderRadius.circular(4),
+                backgroundColor: colorScheme.surfaceContainerHighest,
+                color: colorScheme.primary,
+              ),
               const SizedBox(height: 6),
               Text(
                 _statusText ?? 'Downloading...',
