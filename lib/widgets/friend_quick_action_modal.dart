@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
+import '../services/amount_calculator.dart';
 import '../services/quick_expense_service.dart';
 import '../services/quick_tags_service.dart';
 import '../theme/theme.dart';
+import 'amount_calculator_bar.dart';
 import 'edit_tags_dialog.dart';
 import '../services/friendly_error.dart';
 
@@ -89,6 +90,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
         widget.friend['name'] ??
         'Friend';
     _loadTags();
+    _amountFocusNode.addListener(_onAmountFocusChanged);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -97,8 +99,17 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
     });
   }
 
+  void _onAmountFocusChanged() {
+    if (!mounted) return;
+    if (!_amountFocusNode.hasFocus) {
+      AmountCalculator.resolveController(_amountController);
+    }
+    setState(() {});
+  }
+
   @override
   void dispose() {
+    _amountFocusNode.removeListener(_onAmountFocusChanged);
     _amountController.dispose();
     _descriptionController.dispose();
     _amountFocusNode.dispose();
@@ -132,7 +143,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
 
   Future<void> _submitQuickExpense() async {
     final amtText = _amountController.text.trim();
-    final amount = double.tryParse(amtText) ?? 0.0;
+    final amount = AmountCalculator.evaluate(amtText) ?? 0.0;
     if (amount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -299,38 +310,52 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
             const SizedBox(height: 14),
 
             // Amount Input Box
-            TextField(
-              controller: _amountController,
-              focusNode: _amountFocusNode,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
-              ],
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
+            TextFieldTapRegion(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: _amountController,
+                    focusNode: _amountFocusNode,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [
+                      AmountCalculator.inputFormatter,
+                    ],
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                    decoration: InputDecoration(
+                      prefixText: '$currencySymbol ',
+                      prefixStyle: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.primary,
+                      ),
+                      hintText: '0.00',
+                      labelText: 'Amount',
+                      filled: true,
+                      fillColor: colorScheme.surfaceContainerLow,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: theme.dividerColor),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: theme.dividerColor),
+                      ),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _submitQuickExpense(),
+                  ),
+                  if (_amountFocusNode.hasFocus)
+                    AmountCalculatorBar(
+                      controller: _amountController,
+                      focusNode: _amountFocusNode,
+                      currencySymbol: currencySymbol,
+                      onChanged: () => setState(() {}),
+                    ),
+                ],
               ),
-              decoration: InputDecoration(
-                prefixText: '$currencySymbol ',
-                prefixStyle: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: colorScheme.primary,
-                ),
-                hintText: '0.00',
-                labelText: 'Amount',
-                filled: true,
-                fillColor: colorScheme.surfaceContainerLow,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: theme.dividerColor),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: theme.dividerColor),
-                ),
-              ),
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _submitQuickExpense(),
             ),
             const SizedBox(height: 12),
 

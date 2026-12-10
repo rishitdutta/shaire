@@ -2,7 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart';
+import '../services/amount_calculator.dart';
 import '../theme/theme.dart';
+import 'amount_calculator_bar.dart';
 
 enum BillEntryType { item, tax, discount }
 
@@ -35,6 +37,7 @@ class ReceiptScannerSection extends StatelessWidget {
   final String? receiptImageUrl;
   final VoidCallback? onRemoveReceipt;
   final VoidCallback? onScanReceipt;
+  final bool showNoItemsWarning;
 
   const ReceiptScannerSection({
     super.key,
@@ -49,6 +52,7 @@ class ReceiptScannerSection extends StatelessWidget {
     this.receiptImageUrl,
     this.onRemoveReceipt,
     this.onScanReceipt,
+    this.showNoItemsWarning = false,
   });
 
   @override
@@ -57,7 +61,7 @@ class ReceiptScannerSection extends StatelessWidget {
         (receiptImageUrl != null && receiptImageUrl!.isNotEmpty);
 
     if (billEntries.isEmpty) {
-      if (onAddEntry == null && !hasAttachedBill) {
+      if (onAddEntry == null && !hasAttachedBill && !showNoItemsWarning) {
         return const SizedBox.shrink();
       }
       return Padding(
@@ -67,6 +71,10 @@ class ReceiptScannerSection extends StatelessWidget {
           children: [
             if (hasAttachedBill) ...[
               _buildAttachedBillCard(context),
+              const SizedBox(height: 8),
+            ],
+            if (showNoItemsWarning) ...[
+              _buildNoItemsWarningCard(context),
               const SizedBox(height: 8),
             ],
             if (onAddEntry != null) InlineAddEntryRow(onAdd: onAddEntry!),
@@ -82,6 +90,10 @@ class ReceiptScannerSection extends StatelessWidget {
       children: [
         if (hasAttachedBill) ...[
           _buildAttachedBillCard(context),
+          const SizedBox(height: 12),
+        ],
+        if (showNoItemsWarning) ...[
+          _buildNoItemsWarningCard(context),
           const SizedBox(height: 12),
         ],
         // Section Title with Item Count
@@ -318,6 +330,46 @@ class ReceiptScannerSection extends StatelessWidget {
       ),
     );
   }
+
+  Widget _buildNoItemsWarningCard(BuildContext context) {
+    final warningColor = AppSemanticColors.warning(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: warningColor.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: warningColor.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(Icons.warning_amber_rounded, color: warningColor, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'No items extracted. Try again with a clearer photo or better lighting.',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurface,
+                    fontWeight: FontWeight.w500,
+                  ),
+            ),
+          ),
+          if (onScanReceipt != null) ...[
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: onScanReceipt,
+              style: TextButton.styleFrom(
+                foregroundColor: warningColor,
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: const Text('Try Again'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class AssignItemDialog extends StatefulWidget {
@@ -429,7 +481,14 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
   void initState() {
     super.initState();
     _nameFocus.addListener(_refresh);
-    _amountFocus.addListener(_refresh);
+    _amountFocus.addListener(_onAmountFocusChanged);
+  }
+
+  void _onAmountFocusChanged() {
+    if (!_amountFocus.hasFocus) {
+      AmountCalculator.resolveController(_amountController);
+    }
+    _refresh();
   }
 
   void _refresh() {
@@ -438,6 +497,8 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
 
   @override
   void dispose() {
+    _nameFocus.removeListener(_refresh);
+    _amountFocus.removeListener(_onAmountFocusChanged);
     _nameController.dispose();
     _amountController.dispose();
     _nameFocus.dispose();
@@ -457,7 +518,7 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
   }
 
   void _submit() {
-    final amount = double.tryParse(_amountController.text.trim());
+    final amount = AmountCalculator.evaluate(_amountController.text);
     if (amount == null || amount <= 0) {
       setState(() => _error = 'Enter an amount greater than 0');
       _amountFocus.requestFocus();
@@ -481,9 +542,14 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDiscount = _type == BillEntryType.discount;
+    String? currencySymbol;
+    try {
+      currencySymbol =
+          Provider.of<CurrencyProvider>(context, listen: false).currencySymbol;
+    } catch (_) {}
 
-    // One tap region for the whole line, so tapping a type chip doesn't
-    // count as tapping outside the text field.
+    // One tap region for the whole line, so tapping a type chip or
+    // calculator operator doesn't count as tapping outside the text field.
     return TextFieldTapRegion(
       child: Card(
         margin: const EdgeInsets.only(bottom: 8.0),
@@ -517,13 +583,16 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
                   ),
                   const SizedBox(width: 8),
                   SizedBox(
-                    width: 96,
+                    width: 112,
                     child: TextField(
                       controller: _amountController,
                       focusNode: _amountFocus,
                       textAlign: TextAlign.end,
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [
+                        AmountCalculator.inputFormatter,
+                      ],
                       textInputAction: TextInputAction.done,
                       onChanged: (_) {
                         if (_error != null) _error = null;
@@ -540,6 +609,19 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
                   ),
                 ],
               ),
+              if (_amountFocus.hasFocus)
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, bottom: 6),
+                  child: AmountCalculatorBar(
+                    controller: _amountController,
+                    focusNode: _amountFocus,
+                    currencySymbol: currencySymbol,
+                    onChanged: () {
+                      if (_error != null) _error = null;
+                      _refresh();
+                    },
+                  ),
+                ),
               if (_expanded)
                 Padding(
                   padding: const EdgeInsets.only(left: 12, bottom: 6),

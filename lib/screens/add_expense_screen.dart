@@ -17,6 +17,7 @@ import '../providers/currency_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../providers/user_provider.dart';
+import '../services/amount_calculator.dart';
 import '../services/bill_service.dart';
 import '../services/expense_draft_service.dart';
 import '../services/custom_friend_identity.dart';
@@ -29,6 +30,7 @@ import '../database/notifications.dart' as app_notif;
 import '../services/offline_queue_service.dart';
 import '../services/pdf_service.dart';
 import '../theme/theme.dart';
+import '../widgets/amount_calculator_bar.dart';
 import '../widgets/contact_selector_section.dart';
 import '../widgets/expense_summary_bar.dart';
 import '../widgets/loading_spinner.dart';
@@ -89,6 +91,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   DateTime _selectedDate = DateTime.now();
   String? _selectedCategory;
   final TextEditingController _totalAmountController = TextEditingController();
+  final FocusNode _totalAmountFocusNode = FocusNode();
 
   // Individual amount/percentage controllers (created dynamically)
   final Map<String, TextEditingController> _individualAmountControllers = {};
@@ -99,6 +102,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
   // Bill entries from receipt scan
   final List<BillEntry> _billEntries = [];
+  bool _noItemsExtractedFromScan = false;
 
   // Loading state
   bool _isLoading = false;
@@ -154,7 +158,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   bool get _hasMeaningfulContent {
     if (_isDiscardedOrSaved) return false;
     if (_descriptionController.text.trim().isNotEmpty) return true;
-    final amt = double.tryParse(_totalAmountController.text) ?? 0;
+    final amt = AmountCalculator.evaluate(_totalAmountController.text) ?? 0;
     if (amt > 0) return true;
     if (_billEntries.isNotEmpty) return true;
     if (_receiptImageFile != null) return true;
@@ -178,7 +182,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     final draft = ExpenseDraft(
       description: _descriptionController.text,
-      totalAmount: double.tryParse(_totalAmountController.text),
+      totalAmount: AmountCalculator.evaluate(_totalAmountController.text),
       category: _selectedCategory,
       date: _selectedDate,
       splitType: _getSplitTypeString(_splitType),
@@ -377,6 +381,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     final Map<String, double> tempPayerAmounts =
         Map<String, double>.from(_payerAmounts);
     final Map<String, TextEditingController> amountControllers = {};
+    final Map<String, FocusNode> amountFocusNodes = {};
+    String? focusedPayerId;
+    bool focusListenersAttached = false;
 
     for (final opt in payerOptions) {
       final id = opt['id'].toString();
@@ -384,21 +391,48 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       amountControllers[id] = TextEditingController(
         text: (val != null && val > 0) ? val.toStringAsFixed(2) : '',
       );
+      amountFocusNodes[id] = FocusNode();
     }
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) {
+          if (!focusListenersAttached) {
+            focusListenersAttached = true;
+            for (final id in amountFocusNodes.keys) {
+              final node = amountFocusNodes[id]!;
+              node.addListener(() {
+                if (!ctx.mounted) return;
+                if (node.hasFocus) {
+                  setDialogState(() => focusedPayerId = id);
+                } else {
+                  final ctrl = amountControllers[id];
+                  if (ctrl != null && AmountCalculator.resolveController(ctrl)) {
+                    tempPayerAmounts[id] =
+                        AmountCalculator.evaluate(ctrl.text) ?? 0.0;
+                  }
+                  if (focusedPayerId == id) {
+                    setDialogState(() => focusedPayerId = null);
+                  }
+                }
+              });
+            }
+          }
+
           final theme = Theme.of(context);
           final colorScheme = theme.colorScheme;
           final currencySymbol = _currencySymbol;
           final currentBill =
-              double.tryParse(_totalAmountController.text) ?? 0.0;
+              AmountCalculator.evaluate(_totalAmountController.text) ?? 0.0;
           final currentPaid =
               tempPayerAmounts.values.fold(0.0, (sum, val) => sum + val);
           final diff = currentBill - currentPaid;
           final bool isBalanced = currentBill > 0 && diff.abs() < 0.01;
+          final activeCtrl =
+              focusedPayerId != null ? amountControllers[focusedPayerId] : null;
+          final activeFocus =
+              focusedPayerId != null ? amountFocusNodes[focusedPayerId] : null;
 
           return AlertDialog(
             title: const Text('Who paid for this expense?'),
@@ -600,86 +634,127 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       ),
                       const SizedBox(height: 12),
 
-                      ...payerOptions.map((option) {
-                        final optionId = option['id'].toString();
-                        final name = optionId == 'you'
-                            ? 'You'
-                            : (option['name'] as String);
-                        final controller = amountControllers[optionId] ??
-                            TextEditingController();
+                      TextFieldTapRegion(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ...payerOptions.map((option) {
+                              final optionId = option['id'].toString();
+                              final name = optionId == 'you'
+                                  ? 'You'
+                                  : (option['name'] as String);
+                              final controller = amountControllers[optionId] ??
+                                  TextEditingController();
 
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4.0),
-                          child: Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 16,
-                                backgroundColor:
-                                    colorScheme.surfaceContainerHighest,
-                                child: Icon(
-                                  optionId == 'you' ? Icons.person : Icons.face,
-                                  size: 16,
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  name,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w500),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 110,
-                                height: 40,
-                                child: TextField(
-                                  controller: controller,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                          decimal: true),
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.allow(
-                                        RegExp(r'^\d+\.?\d{0,2}')),
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 4.0),
+                                child: Row(
+                                  children: [
+                                    CircleAvatar(
+                                      radius: 16,
+                                      backgroundColor:
+                                          colorScheme.surfaceContainerHighest,
+                                      child: Icon(
+                                        optionId == 'you'
+                                            ? Icons.person
+                                            : Icons.face,
+                                        size: 16,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        name,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w500),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    SizedBox(
+                                      width: 110,
+                                      height: 40,
+                                      child: TextField(
+                                        controller: controller,
+                                        focusNode: amountFocusNodes[optionId],
+                                        keyboardType: const TextInputType
+                                            .numberWithOptions(decimal: true),
+                                        inputFormatters: [
+                                          AmountCalculator.inputFormatter,
+                                        ],
+                                        textAlign: TextAlign.right,
+                                        style: const TextStyle(fontSize: 14),
+                                        decoration: InputDecoration(
+                                          prefixText: currencySymbol,
+                                          prefixStyle: TextStyle(
+                                            fontSize: 14,
+                                            color: colorScheme.onSurfaceVariant,
+                                          ),
+                                          hintText: '0.00',
+                                          isDense: true,
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(
+                                                  horizontal: 10, vertical: 8),
+                                          border: OutlineInputBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            borderSide: BorderSide(
+                                                color: theme.dividerColor),
+                                          ),
+                                          enabledBorder: OutlineInputBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            borderSide: BorderSide(
+                                                color: theme.dividerColor),
+                                          ),
+                                        ),
+                                        onChanged: (val) {
+                                          setDialogState(() {
+                                            final parsed =
+                                                AmountCalculator.evaluate(
+                                                        val) ??
+                                                    0.0;
+                                            tempPayerAmounts[optionId] = parsed;
+                                          });
+                                        },
+                                        onSubmitted: (_) {
+                                          if (AmountCalculator.resolveController(
+                                              controller)) {
+                                            setDialogState(() {
+                                              tempPayerAmounts[optionId] =
+                                                  AmountCalculator.evaluate(
+                                                          controller.text) ??
+                                                      0.0;
+                                            });
+                                          }
+                                        },
+                                      ),
+                                    ),
                                   ],
-                                  textAlign: TextAlign.right,
-                                  style: const TextStyle(fontSize: 14),
-                                  decoration: InputDecoration(
-                                    prefixText: currencySymbol,
-                                    prefixStyle: TextStyle(
-                                      fontSize: 14,
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                                    hintText: '0.00',
-                                    isDense: true,
-                                    contentPadding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 8),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                      borderSide:
-                                          BorderSide(color: theme.dividerColor),
-                                    ),
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                      borderSide:
-                                          BorderSide(color: theme.dividerColor),
-                                    ),
-                                  ),
-                                  onChanged: (val) {
-                                    setDialogState(() {
-                                      final parsed =
-                                          double.tryParse(val) ?? 0.0;
-                                      tempPayerAmounts[optionId] = parsed;
-                                    });
-                                  },
                                 ),
+                              );
+                            }),
+                            if (activeCtrl != null &&
+                                activeFocus != null &&
+                                activeFocus.hasFocus)
+                              AmountCalculatorBar(
+                                controller: activeCtrl,
+                                focusNode: activeFocus,
+                                currencySymbol: currencySymbol,
+                                onChanged: () {
+                                  setDialogState(() {
+                                    tempPayerAmounts[focusedPayerId!] =
+                                        AmountCalculator.evaluate(
+                                                activeCtrl.text) ??
+                                            0.0;
+                                  });
+                                },
                               ),
-                            ],
-                          ),
-                        );
-                      }),
+                          ],
+                        ),
+                      ),
                     ],
                   ],
                 ),
@@ -724,7 +799,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      for (final c in amountControllers.values) {
+        c.dispose();
+      }
+      for (final f in amountFocusNodes.values) {
+        f.dispose();
+      }
+    });
   }
 
   @override
@@ -740,6 +822,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     _totalAmountController.addListener(_updateSplitAmounts);
     _descriptionController.addListener(_scheduleAutoSave);
     _totalAmountController.addListener(_scheduleAutoSave);
+    _totalAmountFocusNode.addListener(_onTotalAmountFocusChanged);
 
     _loadContactsData();
 
@@ -765,6 +848,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     } else {
       _checkAndLoadDraft();
     }
+  }
+
+  void _onTotalAmountFocusChanged() {
+    if (!mounted) return;
+    if (!_totalAmountFocusNode.hasFocus) {
+      if (AmountCalculator.resolveController(_totalAmountController)) {
+        _updateSplitAmounts();
+      }
+    }
+    setState(() {});
   }
 
   void _handleTabChange() {
@@ -802,7 +895,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     }
     // For percentage splits, update amounts based on percentages
     else if (_splitType == SplitType.percentage) {
-      final totalAmount = double.tryParse(_totalAmountController.text) ?? 0;
+      final totalAmount =
+          AmountCalculator.evaluate(_totalAmountController.text) ?? 0;
 
       for (final contact in _selectedContactsData) {
         final id = contact['id'].toString();
@@ -1131,11 +1225,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     _totalAmountController.removeListener(_updateSplitAmounts);
     _descriptionController.removeListener(_scheduleAutoSave);
     _totalAmountController.removeListener(_scheduleAutoSave);
+    _totalAmountFocusNode.removeListener(_onTotalAmountFocusChanged);
     _tabController.removeListener(_handleTabChange);
 
     _searchController.dispose();
     _descriptionController.dispose();
     _totalAmountController.dispose();
+    _totalAmountFocusNode.dispose();
     _tabController.dispose();
 
     // Dispose individual controllers
@@ -1244,7 +1340,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   }
 
   Widget _buildStickySummaryBar(BuildContext context) {
-    final totalAmount = double.tryParse(_totalAmountController.text) ?? 0.0;
+    final totalAmount =
+        AmountCalculator.evaluate(_totalAmountController.text) ?? 0.0;
 
     String statusText;
     bool isBalanced = true;
@@ -1407,11 +1504,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       },
                       receiptImageFile: _receiptImageFile,
                       receiptImageUrl: widget.editingExpense?.receiptImageUrl,
+                      showNoItemsWarning: _noItemsExtractedFromScan,
                       onScanReceipt: _scanReceipt,
                       onRemoveReceipt: () {
                         setState(() {
                           _receiptImageFile = null;
                           _currentReceiptId = null;
+                          _noItemsExtractedFromScan = false;
                         });
                         _scheduleAutoSave();
                       },
@@ -1496,30 +1595,52 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         const SizedBox(height: 16),
 
         // Total Amount
-        TextFormField(
-          controller: _totalAmountController,
-          decoration: InputDecoration(
-            labelText: 'Total Amount',
-            prefixIcon: _buildCurrencyPicker(),
+        TextFieldTapRegion(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextFormField(
+                controller: _totalAmountController,
+                focusNode: _totalAmountFocusNode,
+                decoration: InputDecoration(
+                  labelText: 'Total Amount',
+                  prefixIcon: _buildCurrencyPicker(),
+                ),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  AmountCalculator.inputFormatter,
+                ],
+                validator: (value) {
+                  if (value == null || value.isEmpty) {
+                    return 'Please enter the total amount';
+                  }
+                  final cents = Money.parseCents(value);
+                  if (cents == null) {
+                    return 'Please enter a valid amount';
+                  }
+                  if (cents <= 0) {
+                    return 'Amount must be greater than zero';
+                  }
+                  return null;
+                },
+                onChanged: (_) => _updateSplitAmounts(),
+                onFieldSubmitted: (_) {
+                  if (AmountCalculator.resolveController(
+                      _totalAmountController)) {
+                    _updateSplitAmounts();
+                  }
+                },
+              ),
+              if (_totalAmountFocusNode.hasFocus)
+                AmountCalculatorBar(
+                  controller: _totalAmountController,
+                  focusNode: _totalAmountFocusNode,
+                  currencySymbol: _currencySymbol,
+                  onChanged: _updateSplitAmounts,
+                ),
+            ],
           ),
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
-          ],
-          validator: (value) {
-            if (value == null || value.isEmpty) {
-              return 'Please enter the total amount';
-            }
-            final cents = Money.parseCents(value);
-            if (cents == null) {
-              return 'Please enter a valid amount';
-            }
-            if (cents <= 0) {
-              return 'Amount must be greater than zero';
-            }
-            return null;
-          },
-          onChanged: (_) => _updateSplitAmounts(),
         ),
         const SizedBox(height: 16),
 
@@ -1778,22 +1899,34 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         }
 
         setState(() {
-          if (!appendItems) {
-            _billEntries.clear();
-          }
-          _billEntries.addAll(newEntries);
-          if (appendItems) {
-            _recalculateTotalFromBillEntries();
+          if (newEntries.isNotEmpty) {
+            if (!appendItems) {
+              _billEntries.clear();
+            }
+            _billEntries.addAll(newEntries);
+            if (appendItems) {
+              _recalculateTotalFromBillEntries();
+            }
+            _noItemsExtractedFromScan = false;
+          } else {
+            _noItemsExtractedFromScan = true;
           }
           _isLoading = false;
         });
 
         if (newEntries.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                  'No individual items could be identified from the bill.'),
-              backgroundColor: Colors.orange,
+            SnackBar(
+              content: const Text(
+                'No items extracted. Try again with a clearer photo or better lighting.',
+              ),
+              backgroundColor: Colors.orange.shade800,
+              duration: const Duration(seconds: 5),
+              action: SnackBarAction(
+                label: 'Try Again',
+                textColor: Colors.white,
+                onPressed: _scanReceipt,
+              ),
             ),
           );
         } else {
@@ -2086,6 +2219,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       ..._selectedContactsData.map((c) => c['name'].toString()),
     ];
     setState(() {
+      _noItemsExtractedFromScan = false;
       final entry = BillEntry(
         description: description,
         amount: amount,
@@ -2183,7 +2317,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
   Future<void> _downloadSplitPdf() async {
     try {
-      final totalAmount = double.tryParse(_totalAmountController.text) ?? 0.0;
+      final totalAmount =
+          AmountCalculator.evaluate(_totalAmountController.text) ?? 0.0;
       if (totalAmount <= 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -2225,11 +2360,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       final List<Map<String, dynamic>> participantShares = [];
 
       // Add user
-      final yourShare =
-          double.tryParse(_individualAmountControllers['you']?.text ?? '') ??
-              (_selectedContactsData.isEmpty
-                  ? totalAmount
-                  : totalAmount / (_selectedContactsData.length + 1));
+      final yourShare = AmountCalculator.evaluate(
+              _individualAmountControllers['you']?.text) ??
+          (_selectedContactsData.isEmpty
+              ? totalAmount
+              : totalAmount / (_selectedContactsData.length + 1));
       final yourPaid = _isMultiplePayers
           ? (_payerAmounts['you'] ?? 0.0)
           : (isUserPayer ? totalAmount : 0.0);
@@ -2245,9 +2380,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         final id = contact['id'].toString();
         final name = contact['name'] as String;
         final isThisFriendPayer = _payerId == id;
-        final share =
-            double.tryParse(_individualAmountControllers[id]?.text ?? '') ??
-                (totalAmount / (_selectedContactsData.length + 1));
+        final share = AmountCalculator.evaluate(
+                _individualAmountControllers[id]?.text) ??
+            (totalAmount / (_selectedContactsData.length + 1));
         final paid = _isMultiplePayers
             ? (_payerAmounts[id] ?? 0.0)
             : (isThisFriendPayer ? totalAmount : 0.0);

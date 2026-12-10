@@ -14,6 +14,7 @@ import 'package:shaire/widgets/split_options_widget.dart';
 import 'package:shaire/database/expense.dart';
 import 'package:shaire/screens/expense_details_screen.dart';
 import 'package:shaire/screens/auth_screen.dart';
+import 'package:shaire/screens/friend_details_screen.dart';
 import 'package:shaire/widgets/friend_quick_action_modal.dart';
 import 'package:shaire/widgets/edit_tags_dialog.dart';
 
@@ -353,6 +354,170 @@ void main() {
     await tester.pump();
 
     expect(find.text('🍿 Movie'), findsOneWidget);
+  });
+
+  testWidgets('ReceiptScannerSection shows warning when no items were extracted and allows calculations in inline add', (WidgetTester tester) async {
+    String? addedDesc;
+    double? addedAmount;
+    bool retryTapped = false;
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => CurrencyProvider(),
+        child: MaterialApp(
+          home: Scaffold(
+            body: ReceiptScannerSection(
+              billEntries: const [],
+              showNoItemsWarning: true,
+              onBatchAssign: null,
+              onEditItem: (_, __) {},
+              onScanReceipt: () => retryTapped = true,
+              onAddEntry: (desc, amt, _) {
+                addedDesc = desc;
+                addedAmount = amt;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(
+      find.text(
+          'No items extracted. Try again with a clearer photo or better lighting.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Try Again'));
+    await tester.pump();
+    expect(retryTapped, isTrue);
+
+    // Inline add supports calculations in its amount field
+    final amountField = find.widgetWithText(TextField, '0.00');
+    await tester.enterText(amountField, '25+15*2');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Add'));
+    await tester.pump();
+
+    expect(addedDesc, 'Item');
+    expect(addedAmount, 55.0);
+  });
+
+  testWidgets('FriendQuickActionModal supports calculations and operator bar', (WidgetTester tester) async {
+    final testFriend = {
+      'id': 'test-123',
+      'full_name': 'Alice Smith',
+      'username': 'alice',
+      'is_custom': false,
+    };
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => CurrencyProvider(),
+        child: MaterialApp(
+          home: Scaffold(
+            body: FriendQuickActionModal(friend: testFriend),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final amountField = find.widgetWithText(TextField, 'Amount');
+    await tester.enterText(amountField, '40+35');
+    await tester.pump();
+
+    // Live calculation preview pill appears and resolves on tap
+    expect(find.text('= ₹75.00'), findsOneWidget);
+    await tester.tap(find.text('= ₹75.00'));
+    await tester.pump();
+
+    final controller = tester.widget<TextField>(amountField).controller!;
+    expect(controller.text, '75.00');
+  });
+
+  testWidgets('SplitOptionsWidget manual split evaluates arithmetic expressions', (WidgetTester tester) async {
+    final contacts = [
+      {'id': '101', 'name': 'Bob', 'isGroup': false},
+    ];
+    final totalAmountCtrl = TextEditingController(text: '50+50');
+    final amountCtrls = <String, TextEditingController>{
+      'you': TextEditingController(text: '30+10'),
+      '101': TextEditingController(text: '20*3'),
+    };
+    final percentCtrls = <String, TextEditingController>{};
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => CurrencyProvider(),
+        child: MaterialApp(
+          home: DefaultTabController(
+            length: 3,
+            initialIndex: 1,
+            child: Builder(
+              builder: (context) {
+                return Scaffold(
+                  body: SplitOptionsWidget(
+                    tabController: DefaultTabController.of(context),
+                    splitType: SplitType.manual,
+                    selectedContacts: contacts,
+                    totalAmountController: totalAmountCtrl,
+                    individualAmountControllers: amountCtrls,
+                    individualPercentControllers: percentCtrls,
+                    onSplitTypeChanged: (_) {},
+                    onAmountsChanged: () {},
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Balanced ✓'), findsOneWidget);
+  });
+
+  testWidgets('SettleUpDialog evaluates arithmetic expressions in amount field', (WidgetTester tester) async {
+    SettlementRecord? result;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: ElevatedButton(
+              onPressed: () async {
+                result = await showDialog<SettlementRecord>(
+                  context: context,
+                  builder: (_) => const SettleUpDialog(
+                    youOwe: 100.0,
+                    youAreOwed: 0.0,
+                    friendName: 'Bob',
+                    currencySymbol: '₹',
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    final amountField = find.widgetWithText(TextFormField, 'Amount');
+    await tester.enterText(amountField, '60+40');
+    await tester.pump();
+
+    expect(find.text('= ₹100.00'), findsOneWidget);
+
+    await tester.tap(find.text('Record payment'));
+    await tester.pumpAndSettle();
+
+    expect(result, isNotNull);
+    expect(result!.amount, 100.0);
   });
 }
 

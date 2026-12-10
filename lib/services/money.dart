@@ -1,3 +1,5 @@
+import 'amount_calculator.dart';
+
 /// Money helpers.
 ///
 /// Split arithmetic is done in integer minor units ("cents") so that shares
@@ -13,12 +15,11 @@ class Money {
 
   static double round2(double value) => (value * 100).roundToDouble() / 100.0;
 
-  /// Parses user input ("12.5", " 3 ", "") into cents; null when not a number.
+  /// Parses user input ("12.5", " 3 ", "50+25", "") into cents; null when not
+  /// a valid number or expression.
   static int? parseCents(String? raw) {
-    final text = raw?.trim() ?? '';
-    if (text.isEmpty) return null;
-    final value = double.tryParse(text);
-    if (value == null || value.isNaN || value.isInfinite) return null;
+    final value = AmountCalculator.evaluate(raw);
+    if (value == null) return null;
     return toCents(value);
   }
 

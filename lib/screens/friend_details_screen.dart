@@ -15,8 +15,10 @@ import '../widgets/loading_spinner.dart';
 import '../widgets/link_friend_dialog.dart';
 import '../widgets/friend_quick_action_modal.dart';
 import '../widgets/paid_breakdown_pie_card.dart';
+import '../services/amount_calculator.dart';
 import '../services/custom_friend_identity.dart';
 import '../services/expense_write_service.dart';
+import '../widgets/amount_calculator_bar.dart';
 import 'package:uuid/uuid.dart';
 import 'add_expense_screen.dart';
 import 'expense_details_screen.dart';
@@ -1371,6 +1373,7 @@ class _SettleUpDialogState extends State<SettleUpDialog> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _amountController;
   final TextEditingController _noteController = TextEditingController();
+  final FocusNode _amountFocusNode = FocusNode();
   late bool _youPay;
 
   double get _netAmount => (widget.youAreOwed - widget.youOwe).abs();
@@ -1382,10 +1385,21 @@ class _SettleUpDialogState extends State<SettleUpDialog> {
     _youPay = widget.youOwe > widget.youAreOwed;
     _amountController =
         TextEditingController(text: _netAmount.toStringAsFixed(2));
+    _amountFocusNode.addListener(_onAmountFocusChanged);
+  }
+
+  void _onAmountFocusChanged() {
+    if (!mounted) return;
+    if (!_amountFocusNode.hasFocus) {
+      AmountCalculator.resolveController(_amountController);
+    }
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _amountFocusNode.removeListener(_onAmountFocusChanged);
+    _amountFocusNode.dispose();
     _amountController.dispose();
     _noteController.dispose();
     super.dispose();
@@ -1451,42 +1465,58 @@ class _SettleUpDialogState extends State<SettleUpDialog> {
                 ),
               ),
               const SizedBox(height: 16),
-              TextFormField(
-                controller: _amountController,
-                autofocus: true,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: [
-                  FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
-                ],
-                style: theme.textTheme.titleLarge
-                    ?.copyWith(fontWeight: FontWeight.bold),
-                decoration: InputDecoration(
-                  labelText: 'Amount',
-                  prefixText: '${widget.currencySymbol} ',
-                  suffix: _netAmount > 0
-                      ? TextButton(
-                          onPressed: () {
-                            _amountController.text =
-                                _netAmount.toStringAsFixed(2);
-                            setState(() {});
-                          },
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          child: const Text('Full',
-                              style: TextStyle(fontSize: 12)),
-                        )
-                      : null,
+              TextFieldTapRegion(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextFormField(
+                      controller: _amountController,
+                      focusNode: _amountFocusNode,
+                      autofocus: true,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [
+                        AmountCalculator.inputFormatter,
+                      ],
+                      style: theme.textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.bold),
+                      decoration: InputDecoration(
+                        labelText: 'Amount',
+                        prefixText: '${widget.currencySymbol} ',
+                        suffix: _netAmount > 0
+                            ? TextButton(
+                                onPressed: () {
+                                  _amountController.text =
+                                      _netAmount.toStringAsFixed(2);
+                                  setState(() {});
+                                },
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 8),
+                                ),
+                                child: const Text('Full',
+                                    style: TextStyle(fontSize: 12)),
+                              )
+                            : null,
+                      ),
+                      validator: (value) {
+                        final amount = AmountCalculator.evaluate(value);
+                        if (amount == null || amount <= 0) {
+                          return 'Enter an amount greater than 0';
+                        }
+                        return null;
+                      },
+                    ),
+                    if (_amountFocusNode.hasFocus)
+                      AmountCalculatorBar(
+                        controller: _amountController,
+                        focusNode: _amountFocusNode,
+                        currencySymbol: widget.currencySymbol,
+                        onChanged: () => setState(() {}),
+                      ),
+                  ],
                 ),
-                validator: (value) {
-                  final amount = double.tryParse(value ?? '');
-                  if (amount == null || amount <= 0) {
-                    return 'Enter an amount greater than 0';
-                  }
-                  return null;
-                },
               ),
               const SizedBox(height: 12),
               TextField(
@@ -1511,7 +1541,8 @@ class _SettleUpDialogState extends State<SettleUpDialog> {
         FilledButton(
           onPressed: () {
             if (!(_formKey.currentState?.validate() ?? false)) return;
-            final amount = double.parse(_amountController.text);
+            final amount = AmountCalculator.evaluate(_amountController.text);
+            if (amount == null) return;
             final note = _noteController.text.trim();
             Navigator.pop(
               context,
