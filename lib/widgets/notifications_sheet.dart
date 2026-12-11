@@ -168,6 +168,7 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
   }
 
   Future<void> _onNotificationTap(Notification n) async {
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
     if (!n.isRead) {
       await _service.markRead(n.id);
       _refresh();
@@ -190,8 +191,6 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
     }
 
     if (n.type == 'friend_request') {
-      final friendProvider =
-          Provider.of<FriendProvider>(context, listen: false);
       if (friendProvider.pendingReceived.isEmpty) {
         await friendProvider.fetchFriendsAndRequests(force: true);
       }
@@ -278,6 +277,8 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
       case 'group_activity':
       case 'group_added':
         return Icons.groups_2;
+      case 'event_added':
+        return Icons.event_outlined;
       default:
         return Icons.notifications_outlined;
     }

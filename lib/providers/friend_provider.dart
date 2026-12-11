@@ -17,6 +17,7 @@ import '../services/supabase_batch.dart';
 import '../services/custom_friend_balance_service.dart';
 import '../services/num_parse.dart';
 import '../services/friendly_error.dart';
+import '../services/widget_sync_service.dart';
 
 class FriendProvider with ChangeNotifier {
   final SupabaseClient _supabase = Supabase.instance.client;
@@ -192,12 +193,36 @@ class FriendProvider with ChangeNotifier {
 
       _hasFetched = true;
       _isLoading = false;
+      final widgetFriends = _friends.map((f) {
+        final fid = f['id'].toString();
+        final bal = _friendBalances[fid];
+        final net = (bal?['youAreOwed'] ?? 0.0) - (bal?['youOwe'] ?? 0.0);
+        return {
+          ...f,
+          'net_balance': net,
+          'balance_currency': friendBalanceCurrency(fid),
+        };
+      }).toList();
+      unawaited(WidgetSyncService.instance
+          .syncFriends(widgetFriends, CurrencyProvider.homeCode));
       notifyListeners();
     } catch (e) {
       LoggerService.error("Error fetching friends/requests", e);
       _error = friendlyError(e, fallback: "Couldn't load your friends. Please try again.");
       _hasFetched = true;
       _isLoading = false;
+      final widgetFriends = _friends.map((f) {
+        final fid = f['id'].toString();
+        final bal = _friendBalances[fid];
+        final net = (bal?['youAreOwed'] ?? 0.0) - (bal?['youOwe'] ?? 0.0);
+        return {
+          ...f,
+          'net_balance': net,
+          'balance_currency': friendBalanceCurrency(fid),
+        };
+      }).toList();
+      unawaited(WidgetSyncService.instance
+          .syncFriends(widgetFriends, CurrencyProvider.homeCode));
       notifyListeners();
       rethrow; // Not marked fresh, so the next visit retries.
     }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/theme.dart';
 import 'add_friend_dialog.dart';
 
 class ContactSelectorSection extends StatefulWidget {
@@ -9,6 +10,11 @@ class ContactSelectorSection extends StatefulWidget {
   final ValueChanged<Map<String, dynamic>> onContactSelected;
   final ValueChanged<Map<String, dynamic>> onContactRemoved;
   final ValueChanged<Map<String, dynamic>>? onFriendAdded;
+  final String? activeGroupName;
+  final VoidCallback? onClearGroup;
+  final String? activeEventLabel;
+  final VoidCallback? onTapEvent;
+  final VoidCallback? onClearEvent;
 
   const ContactSelectorSection({
     super.key,
@@ -19,6 +25,11 @@ class ContactSelectorSection extends StatefulWidget {
     required this.onContactSelected,
     required this.onContactRemoved,
     this.onFriendAdded,
+    this.activeGroupName,
+    this.onClearGroup,
+    this.activeEventLabel,
+    this.onTapEvent,
+    this.onClearEvent,
   });
 
   @override
@@ -61,8 +72,17 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
     }
   }
 
+  String _initials(String name) {
+    final parts = name.trim().split(RegExp(r'\s+'));
+    if (parts.isEmpty || parts.first.isEmpty) return '?';
+    if (parts.length == 1) return parts.first[0].toUpperCase();
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final query = widget.searchController.text.trim().toLowerCase();
     final filteredContacts = query.isEmpty
         ? widget.availableContacts
@@ -73,6 +93,9 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                 .contains(query))
             .toList();
 
+    final hasGroup =
+        widget.activeGroupName != null && widget.activeGroupName!.isNotEmpty;
+
     return TapRegion(
       onTapOutside: (_) {
         if (_isOpen) {
@@ -80,204 +103,292 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
           _focusNode.unfocus();
         }
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Select People or Groups',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 8),
-
-          // Search bar
-          TextField(
-            controller: widget.searchController,
-            focusNode: _focusNode,
-            onTap: () {
-              if (!_isOpen) {
-                setState(() => _isOpen = true);
-              }
-            },
-            decoration: InputDecoration(
-              hintText: 'Search friends or groups',
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: widget.searchController.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear),
-                      onPressed: () {
-                        widget.searchController.clear();
-                        setState(() {});
-                      },
-                    )
-                  : null,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Theme.of(context).dividerColor),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Theme.of(context).dividerColor),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                    color: Theme.of(context).colorScheme.primary, width: 2),
-              ),
-              filled: true,
-              fillColor: Theme.of(context).brightness == Brightness.dark
-                  ? Theme.of(context).cardColor.withValues(alpha: 0.5)
-                  : Colors.grey.shade100,
-            ),
-          ),
-
-          // Dropdown list (stays open until tapped outside, shows full list on focus)
-          if (_isOpen)
-            Container(
-              margin: const EdgeInsets.only(top: 8),
-              constraints: const BoxConstraints(maxHeight: 250),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardColor,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Theme.of(context).dividerColor,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.people_outline,
+                    size: 20,
+                    color: AppSemanticColors.positive(context),
                   ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Split With',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (widget.selectedContacts.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: colorScheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '${widget.selectedContacts.length} selected',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colorScheme.onPrimaryContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                 ],
               ),
-              child: ListView.separated(
-                shrinkWrap: true,
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                itemCount:
-                    filteredContacts.length + 1, // +1 for "Add new friend"
-                separatorBuilder: (_, __) =>
-                    Divider(height: 1, color: Theme.of(context).dividerColor),
-                itemBuilder: (context, index) {
-                  // Last item is always the Add Friend button
-                  if (index == filteredContacts.length) {
-                    return ListTile(
-                      dense: true,
-                      leading: CircleAvatar(
-                        radius: 16,
-                        backgroundColor:
-                            Theme.of(context).colorScheme.primaryContainer,
-                        child: Icon(
-                          Icons.person_add_alt_1,
-                          size: 18,
-                          color: Theme.of(context).colorScheme.primary,
+              if (hasGroup) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    InputChip(
+                      avatar: Icon(
+                        Icons.group,
+                        size: 16,
+                        color: colorScheme.onPrimaryContainer,
+                      ),
+                      label: Text('Group: ${widget.activeGroupName}'),
+                      backgroundColor:
+                          colorScheme.primaryContainer.withValues(alpha: 0.45),
+                      side: BorderSide(
+                        color: colorScheme.primary.withValues(alpha: 0.35),
+                      ),
+                      onDeleted: widget.onClearGroup,
+                    ),
+                    if (widget.activeEventLabel != null &&
+                        widget.activeEventLabel!.isNotEmpty)
+                      InputChip(
+                        avatar: Icon(
+                          Icons.event,
+                          size: 16,
+                          color: colorScheme.onSecondaryContainer,
                         ),
-                      ),
-                      title: Text(
-                        'Add new friend',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.primary,
-                          fontWeight: FontWeight.bold,
+                        label: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(widget.activeEventLabel!),
+                            if (widget.onTapEvent != null)
+                              const Icon(Icons.arrow_drop_down, size: 16),
+                          ],
                         ),
+                        backgroundColor: colorScheme.secondaryContainer
+                            .withValues(alpha: 0.65),
+                        onPressed: widget.onTapEvent,
+                        onDeleted: widget.onClearEvent,
+                      )
+                    else if (widget.onTapEvent != null)
+                      ActionChip(
+                        avatar: const Icon(Icons.event_outlined, size: 15),
+                        label: const Text('Tag event',
+                            style: TextStyle(fontSize: 12)),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: widget.onTapEvent,
                       ),
-                      subtitle: const Text('Add by name quickly'),
-                      trailing: Icon(
-                        Icons.add,
-                        color: Theme.of(context).colorScheme.primary,
+                  ],
+                ),
+              ],
+              if (widget.selectedContacts.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: widget.selectedContacts.map((contact) {
+                    final name = (contact['name'] ?? '').toString();
+                    final isGroup = contact['isGroup'] == true;
+                    return InputChip(
+                      avatar: CircleAvatar(
+                        backgroundColor: colorScheme.primaryContainer,
+                        child: isGroup
+                            ? Icon(Icons.group,
+                                size: 14, color: colorScheme.onPrimaryContainer)
+                            : Text(
+                                _initials(name),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: colorScheme.onPrimaryContainer,
+                                ),
+                              ),
                       ),
-                      onTap: _openAddFriendDialog,
+                      label: Text(name),
+                      deleteIcon: const Icon(Icons.close, size: 16),
+                      onDeleted: () => widget.onContactRemoved(contact),
                     );
+                  }).toList(),
+                ),
+              ],
+              const SizedBox(height: 12),
+
+              // Search bar aligned with AppTheme
+              TextField(
+                controller: widget.searchController,
+                focusNode: _focusNode,
+                onTap: () {
+                  if (!_isOpen) {
+                    setState(() => _isOpen = true);
                   }
-
-                  final contact = filteredContacts[index];
-                  final isSelected = widget.selectedContacts.any((c) =>
-                      c['id'].toString() == contact['id'].toString() &&
-                      c['isGroup'] == contact['isGroup']);
-
-                  return ListTile(
-                    dense: true,
-                    leading: CircleAvatar(
-                      radius: 16,
-                      backgroundColor: isSelected
-                          ? Theme.of(context).colorScheme.primaryContainer
-                          : Theme.of(context).colorScheme.surfaceContainerHighest,
-                      child: Icon(
-                        contact['isGroup'] == true ? Icons.group : Icons.person,
-                        size: 18,
-                        color: isSelected
-                            ? Theme.of(context).colorScheme.primary
-                            : Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    title: Text(
-                      contact['name'] ?? '',
-                      style: TextStyle(
-                        fontWeight:
-                            isSelected ? FontWeight.bold : FontWeight.normal,
-                      ),
-                    ),
-                    subtitle: Text(
-                      contact['isGroup'] == true
-                          ? 'Group • Tap to add members'
-                          : (contact['is_custom'] == true
-                              ? 'Friend (Name only)'
-                              : 'Friend'),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    trailing: Checkbox(
-                      value: isSelected,
-                      activeColor: Theme.of(context).colorScheme.primary,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      onChanged: (_) {
-                        if (isSelected) {
-                          widget.onContactRemoved(contact);
-                        } else {
-                          widget.onContactSelected(contact);
-                        }
-                      },
-                    ),
-                    onTap: () {
-                      // Continuous selection: toggle without closing dropdown
-                      if (isSelected) {
-                        widget.onContactRemoved(contact);
-                      } else {
-                        widget.onContactSelected(contact);
-                      }
-                    },
-                  );
                 },
+                decoration: InputDecoration(
+                  hintText: 'Search friends or groups to add',
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  isDense: true,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  filled: true,
+                  fillColor:
+                      colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                  suffixIcon: widget.searchController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: () {
+                            widget.searchController.clear();
+                            setState(() {});
+                          },
+                        )
+                      : IconButton(
+                          icon: Icon(
+                            _isOpen
+                                ? Icons.keyboard_arrow_up
+                                : Icons.keyboard_arrow_down,
+                            size: 20,
+                          ),
+                          tooltip: _isOpen ? 'Hide list' : 'Show list',
+                          onPressed: () {
+                            setState(() => _isOpen = !_isOpen);
+                            if (!_isOpen) _focusNode.unfocus();
+                          },
+                        ),
+                ),
               ),
-            ),
 
-          // Selected contacts chips
-          if (widget.selectedContacts.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text(
-              'Selected (${widget.selectedContacts.length}):',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: widget.selectedContacts.map((contact) {
-                return Chip(
-                  avatar: CircleAvatar(
-                    child: Icon(
-                      contact['isGroup'] == true ? Icons.group : Icons.person,
-                      size: 14,
-                    ),
+              if (_isOpen)
+                Container(
+                  margin: const EdgeInsets.only(top: 8),
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: theme.dividerColor),
                   ),
-                  label: Text(contact['name'] ?? ''),
-                  deleteIcon: const Icon(Icons.close, size: 16),
-                  onDeleted: () => widget.onContactRemoved(contact),
-                );
-              }).toList(),
-            ),
-          ],
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    itemCount: filteredContacts.length + 1,
+                    separatorBuilder: (_, __) =>
+                        Divider(height: 1, color: theme.dividerColor),
+                    itemBuilder: (context, index) {
+                      if (index == filteredContacts.length) {
+                        return ListTile(
+                          dense: true,
+                          leading: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: colorScheme.primaryContainer,
+                            child: Icon(
+                              Icons.person_add_alt_1,
+                              size: 16,
+                              color: colorScheme.onPrimaryContainer,
+                            ),
+                          ),
+                          title: Text(
+                            'Add new friend',
+                            style: TextStyle(
+                              color: AppSemanticColors.positive(context),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: const Text('Add by name quickly'),
+                          trailing: Icon(
+                            Icons.add,
+                            color: AppSemanticColors.positive(context),
+                          ),
+                          onTap: _openAddFriendDialog,
+                        );
+                      }
 
-          const SizedBox(height: 20),
-        ],
+                      final contact = filteredContacts[index];
+                      final isSelected = widget.selectedContacts.any((c) =>
+                          c['id'].toString() == contact['id'].toString() &&
+                          c['isGroup'] == contact['isGroup']);
+                      final name = (contact['name'] ?? '').toString();
+
+                      return ListTile(
+                        dense: true,
+                        leading: CircleAvatar(
+                          radius: 16,
+                          backgroundColor: isSelected
+                              ? colorScheme.primaryContainer
+                              : colorScheme.surfaceContainerHighest,
+                          child: contact['isGroup'] == true
+                              ? Icon(
+                                  Icons.group,
+                                  size: 16,
+                                  color: isSelected
+                                      ? colorScheme.onPrimaryContainer
+                                      : colorScheme.onSurfaceVariant,
+                                )
+                              : Text(
+                                  _initials(name),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: isSelected
+                                        ? colorScheme.onPrimaryContainer
+                                        : colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                        ),
+                        title: Text(
+                          name,
+                          style: TextStyle(
+                            fontWeight:
+                                isSelected ? FontWeight.w600 : FontWeight.normal,
+                          ),
+                        ),
+                        subtitle: Text(
+                          contact['isGroup'] == true
+                              ? 'Group · Tap to add members'
+                              : (contact['is_custom'] == true
+                                  ? 'Name-only friend'
+                                  : 'Friend'),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        trailing: Checkbox(
+                          value: isSelected,
+                          activeColor: colorScheme.primary,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          onChanged: (_) {
+                            if (isSelected) {
+                              widget.onContactRemoved(contact);
+                            } else {
+                              widget.onContactSelected(contact);
+                            }
+                          },
+                        ),
+                        onTap: () {
+                          if (isSelected) {
+                            widget.onContactRemoved(contact);
+                          } else {
+                            widget.onContactSelected(contact);
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -57,6 +57,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>io.supabase.shaire</string>
+				<string>shaire</string>
 			</array>
 		</dict>
 	</array>

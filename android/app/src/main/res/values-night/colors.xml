@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#212121</color>
+    <color name="widget_surface_alt">#2A2A2A</color>
+    <color name="widget_border">#3A3A3A</color>
+    <color name="widget_text_primary">#E2E7E0</color>
+    <color name="widget_text_secondary">#AAAAAA</color>
+    <color name="widget_primary">#99CF70</color>
+    <color name="widget_on_primary">#14351D</color>
+    <color name="widget_avatar_bg">#2F4A26</color>
+    <color name="widget_positive">#99CF70</color>
+    <color name="widget_negative">#E39A92</color>
+</resources>

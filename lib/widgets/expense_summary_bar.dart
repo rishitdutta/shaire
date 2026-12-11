@@ -10,6 +10,7 @@ class ExpenseSummaryBar extends StatelessWidget {
   final VoidCallback onTapPayer;
   final String statusText;
   final bool isBalanced;
+  final String? groupName;
 
   const ExpenseSummaryBar({
     super.key,
@@ -19,6 +20,7 @@ class ExpenseSummaryBar extends StatelessWidget {
     required this.onTapPayer,
     required this.statusText,
     required this.isBalanced,
+    this.groupName,
   });
 
   @override
@@ -27,17 +29,17 @@ class ExpenseSummaryBar extends StatelessWidget {
     final colorScheme = theme.colorScheme;
 
     final payerBgColor = isDefaultPayer
-        ? colorScheme.primaryContainer
+        ? colorScheme.primaryContainer.withValues(alpha: 0.65)
         : colorScheme.secondaryContainer;
     final payerFgColor = isDefaultPayer
         ? colorScheme.onPrimaryContainer
         : colorScheme.onSecondaryContainer;
 
     return Material(
-      color: colorScheme.surfaceContainerLow,
-      elevation: 1,
+      color: colorScheme.surface,
+      elevation: 0,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         decoration: BoxDecoration(
           border: Border(
             bottom: BorderSide(color: theme.dividerColor),
@@ -50,9 +52,18 @@ class ExpenseSummaryBar extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Total',
+                  groupName != null && groupName!.isNotEmpty
+                      ? groupName!
+                      : 'Total',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
+                    color: groupName != null && groupName!.isNotEmpty
+                        ? AppSemanticColors.positive(context)
+                        : colorScheme.onSurfaceVariant,
+                    fontWeight: groupName != null && groupName!.isNotEmpty
+                        ? FontWeight.w600
+                        : FontWeight.w500,
                   ),
                 ),
                 Text(
@@ -75,7 +86,7 @@ class ExpenseSummaryBar extends StatelessWidget {
                     color: payerBgColor,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: payerFgColor.withValues(alpha: 0.35),
+                      color: payerFgColor.withValues(alpha: 0.25),
                     ),
                   ),
                   child: Row(

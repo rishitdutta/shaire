@@ -12,8 +12,10 @@ import 'package:shaire/database/expense.dart';
 import 'package:shaire/providers/expense_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import '../database/group_event.dart';
 import '../database/receipt.dart';
 import '../providers/currency_provider.dart';
+import '../providers/event_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../providers/user_provider.dart';
@@ -34,6 +36,7 @@ import '../widgets/amount_calculator_bar.dart';
 import '../widgets/contact_selector_section.dart';
 import '../widgets/expense_summary_bar.dart';
 import '../widgets/loading_spinner.dart';
+import '../widgets/payer_selection_sheet.dart';
 import '../widgets/receipt_scanner_section.dart';
 import '../widgets/split_options_widget.dart';
 import '../models/expense_category.dart';
@@ -43,25 +46,48 @@ import '../services/friendly_error.dart';
 class AddExpenseScreen extends StatefulWidget {
   final int? groupId;
   final String? groupName;
+  final int? eventId;
+  final String? eventName;
+  final String? eventCurrency;
   final dynamic friendId;
   final String? friendName;
   final bool resumeDraft;
   final Expense? editingExpense;
   final List<Map<String, dynamic>>? initialParticipants;
+  final bool initialScanReceipt;
 
   const AddExpenseScreen({
     super.key,
     this.groupId,
     this.groupName,
+    this.eventId,
+    this.eventName,
+    this.eventCurrency,
     this.friendId,
     this.friendName,
     this.resumeDraft = false,
     this.editingExpense,
     this.initialParticipants,
+    this.initialScanReceipt = false,
   });
 
   @override
   State<AddExpenseScreen> createState() => _AddExpenseScreenState();
+
+  /// Selected people (not group chips) who are not members of [ev]. A
+  /// contact counts as its linked user when it has one.
+  static List<Map<String, dynamic>> contactsOutsideEvent(
+      List<Map<String, dynamic>> contacts, GroupEvent ev) {
+    if (ev.members.isEmpty) return const [];
+    return contacts.where((c) {
+      if (c['isGroup'] == true) return false;
+      final id = (c['linked_user_id']?.toString().isNotEmpty == true
+              ? c['linked_user_id']
+              : c['id'])
+          ?.toString();
+      return id != null && id.isNotEmpty && !ev.hasMember(id);
+    }).toList();
+  }
 }
 
 class _AddExpenseScreenState extends State<AddExpenseScreen>
@@ -80,6 +106,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   final List<Map<String, dynamic>> _selectedContactsData = [];
   int? _activeGroupId;
   String? _activeGroupName;
+  int? _activeEventId;
+  String? _activeEventName;
+  GroupEvent? _activeEvent;
   int _groupMemberPrefillCount = 0;
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
@@ -103,6 +132,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   // Bill entries from receipt scan
   final List<BillEntry> _billEntries = [];
   bool _noItemsExtractedFromScan = false;
+  final GlobalKey<InlineAddEntryRowState> _inlineRowKey =
+      GlobalKey<InlineAddEntryRowState>();
+  bool _categoryManuallySelected = false;
 
   // Loading state
   bool _isLoading = false;
@@ -196,6 +228,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       currentReceiptId: _currentReceiptId,
       groupId: _activeGroupId,
       groupName: widget.groupName,
+      eventId: _activeEventId,
+      eventName: _activeEventName,
       friendId: widget.friendId,
       friendName: widget.friendName,
       payerId: _payerId,
@@ -239,6 +273,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       }
       _selectedCategory = draft.category;
       _selectedDate = draft.date;
+      if (draft.groupId != null) {
+        _activeGroupId = draft.groupId;
+        _activeGroupName = draft.groupName ?? _activeGroupName;
+      }
+      if (draft.eventId != null) {
+        _activeEventId = draft.eventId;
+        _activeEventName = draft.eventName;
+        _activeEvent = null;
+      }
       _payerId = draft.payerId;
       _payerName = draft.payerName;
       _isMultiplePayers = draft.isMultiplePayers;
@@ -291,6 +334,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     });
 
     _updateSplitAmounts();
+
+    final draftEventId = draft.eventId;
+    final draftGroupId = draft.groupId;
+    if (draftEventId != null && draftGroupId != null) {
+      await _restoreDraftEvent(draftEventId, draftGroupId);
+    }
   }
 
   String _getCurrentUserName() {
@@ -370,443 +419,43 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     return contact['name'] as String? ?? 'Friend';
   }
 
-  void _showPayerSelectionDialog() {
-    final List<Map<String, dynamic>> payerOptions = [
+  Future<void> _showPayerSelectionDialog() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final payerOptions = <Map<String, dynamic>>[
       {'id': 'you', 'name': 'You (Current User)'},
       ..._selectedContactsData.where((c) => c['isGroup'] != true),
     ];
-
-    bool tempIsMultiple = _isMultiplePayers;
-    String tempPayerId = _payerId;
-    final Map<String, double> tempPayerAmounts =
-        Map<String, double>.from(_payerAmounts);
-    final Map<String, TextEditingController> amountControllers = {};
-    final Map<String, FocusNode> amountFocusNodes = {};
-    String? focusedPayerId;
-    bool focusListenersAttached = false;
-
-    for (final opt in payerOptions) {
-      final id = opt['id'].toString();
-      final val = tempPayerAmounts[id];
-      amountControllers[id] = TextEditingController(
-        text: (val != null && val > 0) ? val.toStringAsFixed(2) : '',
-      );
-      amountFocusNodes[id] = FocusNode();
+    final currentBill =
+        AmountCalculator.evaluate(_totalAmountController.text) ?? 0.0;
+    final initialAmounts = Map<String, double>.from(_payerAmounts);
+    if (initialAmounts.isEmpty && currentBill > 0) {
+      initialAmounts[_payerId] = currentBill;
     }
 
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          if (!focusListenersAttached) {
-            focusListenersAttached = true;
-            for (final id in amountFocusNodes.keys) {
-              final node = amountFocusNodes[id]!;
-              node.addListener(() {
-                if (!ctx.mounted) return;
-                if (node.hasFocus) {
-                  setDialogState(() => focusedPayerId = id);
-                } else {
-                  final ctrl = amountControllers[id];
-                  if (ctrl != null && AmountCalculator.resolveController(ctrl)) {
-                    tempPayerAmounts[id] =
-                        AmountCalculator.evaluate(ctrl.text) ?? 0.0;
-                  }
-                  if (focusedPayerId == id) {
-                    setDialogState(() => focusedPayerId = null);
-                  }
-                }
-              });
-            }
-          }
+    final result = await PayerSelectionSheet.show(
+      context,
+      payerOptions: payerOptions,
+      initialIsMultiple: _isMultiplePayers,
+      initialPayerId: _payerId,
+      initialPayerAmounts: initialAmounts,
+      currentBillAmount: currentBill,
+      currencySymbol: _currencySymbol,
+      formatAmount: _fmt,
+    );
+    if (result == null || !mounted) return;
 
-          final theme = Theme.of(context);
-          final colorScheme = theme.colorScheme;
-          final currencySymbol = _currencySymbol;
-          final currentBill =
-              AmountCalculator.evaluate(_totalAmountController.text) ?? 0.0;
-          final currentPaid =
-              tempPayerAmounts.values.fold(0.0, (sum, val) => sum + val);
-          final diff = currentBill - currentPaid;
-          final bool isBalanced = currentBill > 0 && diff.abs() < 0.01;
-          final activeCtrl =
-              focusedPayerId != null ? amountControllers[focusedPayerId] : null;
-          final activeFocus =
-              focusedPayerId != null ? amountFocusNodes[focusedPayerId] : null;
-
-          return AlertDialog(
-            title: const Text('Who paid for this expense?'),
-            contentPadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Mode switcher
-                    Center(
-                      child: SegmentedButton<bool>(
-                        segments: const [
-                          ButtonSegment<bool>(
-                            value: false,
-                            label: Text('Single Person'),
-                            icon: Icon(Icons.person_outline, size: 18),
-                          ),
-                          ButtonSegment<bool>(
-                            value: true,
-                            label: Text('Multiple People'),
-                            icon: Icon(Icons.group_outlined, size: 18),
-                          ),
-                        ],
-                        selected: {tempIsMultiple},
-                        onSelectionChanged: (newSelection) {
-                          setDialogState(() {
-                            tempIsMultiple = newSelection.first;
-                            if (tempIsMultiple && tempPayerAmounts.isEmpty) {
-                              if (currentBill > 0) {
-                                tempPayerAmounts[tempPayerId] = currentBill;
-                                amountControllers[tempPayerId]?.text =
-                                    currentBill.toStringAsFixed(2);
-                              }
-                            }
-                          });
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    if (!tempIsMultiple) ...[
-                      // Single person list
-                      ...payerOptions.map((option) {
-                        final optionId = option['id'].toString();
-                        final isSelected = tempPayerId == optionId;
-                        return ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 2),
-                          leading: CircleAvatar(
-                            backgroundColor: isSelected
-                                ? colorScheme.primaryContainer
-                                : colorScheme.surfaceContainerHighest,
-                            child: Icon(
-                              optionId == 'you' ? Icons.person : Icons.face,
-                              color: isSelected
-                                  ? colorScheme.onPrimaryContainer
-                                  : colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          title: Text(
-                            option['name'] as String,
-                            style: TextStyle(
-                              fontWeight: isSelected
-                                  ? FontWeight.bold
-                                  : FontWeight.normal,
-                            ),
-                          ),
-                          trailing: isSelected
-                              ? Icon(Icons.check_circle,
-                                  color: colorScheme.primary)
-                              : null,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          onTap: () {
-                            setState(() {
-                              _isMultiplePayers = false;
-                              _payerId = optionId;
-                              _payerName = optionId == 'you'
-                                  ? 'You'
-                                  : (option['name'] as String);
-                            });
-                            Navigator.pop(ctx);
-                            _scheduleAutoSave();
-                          },
-                        );
-                      }),
-                    ] else ...[
-                      // Multiple people mode
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: theme.dividerColor),
-                        ),
-                        child: Column(
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  'Total Bill: ${_fmt(currentBill)}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                Text(
-                                  'Total Paid: ${_fmt(currentPaid)}',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: isBalanced
-                                        ? AppSemanticColors.positive(context)
-                                        : (diff > 0.01
-                                            ? Colors.orange
-                                            : AppSemanticColors.negative(
-                                                context)),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: isBalanced
-                                        ? AppSemanticColors.positive(context)
-                                            .withValues(alpha: 0.15)
-                                        : (diff > 0.01
-                                            ? Colors.orange
-                                                .withValues(alpha: 0.15)
-                                            : AppSemanticColors.negative(
-                                                    context)
-                                                .withValues(alpha: 0.15)),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    currentBill <= 0
-                                        ? 'Enter bill amount'
-                                        : isBalanced
-                                            ? 'Amounts match ✓'
-                                            : diff > 0.01
-                                                ? '${_fmt(diff)} remaining'
-                                                : 'Exceeds by ${_fmt(-diff)}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      color: isBalanced
-                                          ? AppSemanticColors.positive(context)
-                                          : (diff > 0.01
-                                              ? Colors.orange.shade800
-                                              : AppSemanticColors.negative(
-                                                  context)),
-                                    ),
-                                  ),
-                                ),
-                                if (currentBill > 0)
-                                  TextButton.icon(
-                                    onPressed: () {
-                                      setDialogState(() {
-                                        final perPerson =
-                                            payerOptions.isNotEmpty
-                                                ? (currentBill /
-                                                    payerOptions.length)
-                                                : 0.0;
-                                        for (final opt in payerOptions) {
-                                          final id = opt['id'].toString();
-                                          tempPayerAmounts[id] = perPerson;
-                                          amountControllers[id]?.text =
-                                              perPerson > 0
-                                                  ? perPerson.toStringAsFixed(2)
-                                                  : '';
-                                        }
-                                      });
-                                    },
-                                    icon: const Icon(Icons.pie_chart_outline,
-                                        size: 14),
-                                    label: const Text('Split equally',
-                                        style: TextStyle(fontSize: 11)),
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-
-                      TextFieldTapRegion(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ...payerOptions.map((option) {
-                              final optionId = option['id'].toString();
-                              final name = optionId == 'you'
-                                  ? 'You'
-                                  : (option['name'] as String);
-                              final controller = amountControllers[optionId] ??
-                                  TextEditingController();
-
-                              return Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 4.0),
-                                child: Row(
-                                  children: [
-                                    CircleAvatar(
-                                      radius: 16,
-                                      backgroundColor:
-                                          colorScheme.surfaceContainerHighest,
-                                      child: Icon(
-                                        optionId == 'you'
-                                            ? Icons.person
-                                            : Icons.face,
-                                        size: 16,
-                                        color: colorScheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        name,
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.w500),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    SizedBox(
-                                      width: 110,
-                                      height: 40,
-                                      child: TextField(
-                                        controller: controller,
-                                        focusNode: amountFocusNodes[optionId],
-                                        keyboardType: const TextInputType
-                                            .numberWithOptions(decimal: true),
-                                        inputFormatters: [
-                                          AmountCalculator.inputFormatter,
-                                        ],
-                                        textAlign: TextAlign.right,
-                                        style: const TextStyle(fontSize: 14),
-                                        decoration: InputDecoration(
-                                          prefixText: currencySymbol,
-                                          prefixStyle: TextStyle(
-                                            fontSize: 14,
-                                            color: colorScheme.onSurfaceVariant,
-                                          ),
-                                          hintText: '0.00',
-                                          isDense: true,
-                                          contentPadding:
-                                              const EdgeInsets.symmetric(
-                                                  horizontal: 10, vertical: 8),
-                                          border: OutlineInputBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            borderSide: BorderSide(
-                                                color: theme.dividerColor),
-                                          ),
-                                          enabledBorder: OutlineInputBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            borderSide: BorderSide(
-                                                color: theme.dividerColor),
-                                          ),
-                                        ),
-                                        onChanged: (val) {
-                                          setDialogState(() {
-                                            final parsed =
-                                                AmountCalculator.evaluate(
-                                                        val) ??
-                                                    0.0;
-                                            tempPayerAmounts[optionId] = parsed;
-                                          });
-                                        },
-                                        onSubmitted: (_) {
-                                          if (AmountCalculator.resolveController(
-                                              controller)) {
-                                            setDialogState(() {
-                                              tempPayerAmounts[optionId] =
-                                                  AmountCalculator.evaluate(
-                                                          controller.text) ??
-                                                      0.0;
-                                            });
-                                          }
-                                        },
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }),
-                            if (activeCtrl != null &&
-                                activeFocus != null &&
-                                activeFocus.hasFocus)
-                              AmountCalculatorBar(
-                                controller: activeCtrl,
-                                focusNode: activeFocus,
-                                currencySymbol: currencySymbol,
-                                onChanged: () {
-                                  setDialogState(() {
-                                    tempPayerAmounts[focusedPayerId!] =
-                                        AmountCalculator.evaluate(
-                                                activeCtrl.text) ??
-                                            0.0;
-                                  });
-                                },
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              if (tempIsMultiple)
-                ElevatedButton(
-                  onPressed: () {
-                    if (currentBill > 0 &&
-                        (currentPaid - currentBill).abs() > 0.05) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Total paid (${_fmt(currentPaid)}) must match bill amount (${_fmt(currentBill)})',
-                          ),
-                          backgroundColor: AppSemanticColors.negativeFill,
-                          duration: const Duration(seconds: 2),
-                        ),
-                      );
-                      return;
-                    }
-                    if (currentBill == 0 && currentPaid > 0) {
-                      _totalAmountController.text =
-                          currentPaid.toStringAsFixed(2);
-                    }
-                    setState(() {
-                      _isMultiplePayers = true;
-                      _payerAmounts =
-                          Map<String, double>.from(tempPayerAmounts);
-                    });
-                    Navigator.pop(ctx);
-                    _scheduleAutoSave();
-                  },
-                  child: const Text('Done'),
-                ),
-            ],
-          );
-        },
-      ),
-    ).whenComplete(() {
-      for (final c in amountControllers.values) {
-        c.dispose();
-      }
-      for (final f in amountFocusNodes.values) {
-        f.dispose();
+    setState(() {
+      _isMultiplePayers = result.isMultiplePayers;
+      _payerId = result.payerId;
+      _payerName = result.payerName;
+      _payerAmounts = Map<String, double>.from(result.payerAmounts);
+      if (result.inferredTotalAmount != null) {
+        _totalAmountController.text =
+            result.inferredTotalAmount!.toStringAsFixed(2);
       }
     });
+    _updateSplitAmounts();
+    _scheduleAutoSave();
   }
 
   @override
@@ -816,7 +465,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(_handleTabChange);
     _currencyCode = widget.editingExpense?.currency ??
-        Provider.of<CurrencyProvider>(context, listen: false).currencyCode;
+        (widget.eventCurrency?.isNotEmpty == true
+            ? widget.eventCurrency!
+            : Provider.of<CurrencyProvider>(context, listen: false)
+                .currencyCode);
 
     _searchController.addListener(_updateSearchQuery);
     _totalAmountController.addListener(_updateSplitAmounts);
@@ -826,12 +478,22 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     _loadContactsData();
 
-    // Pre-fill group info by expanding into individual group members so the
-    // user can assign splits, payers, and bill items per member.
-    if (widget.groupName != null && widget.groupId != null) {
+    // Pre-fill event or group info into individual participants.
+    if (widget.groupId != null) {
       _activeGroupId = widget.groupId;
-      _activeGroupName = widget.groupName;
-      _selectGroupMembers(widget.groupId!, widget.groupName!, isPrefill: true);
+      _activeGroupName = widget.groupName ?? 'Group';
+      if (widget.eventId != null) {
+        _activeEventId = widget.eventId;
+        _activeEventName = widget.eventName;
+        _prefillEventMembers(widget.eventId!, widget.groupId!);
+      } else {
+        _selectGroupMembers(
+          widget.groupId!,
+          _activeGroupName!,
+          isPrefill: true,
+          checkLiveEvent: widget.editingExpense == null,
+        );
+      }
     }
 
     // Pre-fill friend info if provided
@@ -844,9 +506,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     }
 
     if (widget.editingExpense != null) {
+      _categoryManuallySelected = true;
       _prefillForEdit(widget.editingExpense!);
     } else {
+      _selectedCategory = 'Other';
       _checkAndLoadDraft();
+    }
+
+    if (widget.initialScanReceipt) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scanReceipt();
+      });
     }
   }
 
@@ -911,15 +581,193 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     setState(() {});
   }
 
+  /// Loads [eventId] with its members (from the group's event list, or the
+  /// event's details when the list lacks members). Null if it can't be found.
+  Future<GroupEvent?> _resolveEvent(int eventId, int groupId) async {
+    final eventProvider = Provider.of<EventProvider>(context, listen: false);
+    GroupEvent? match;
+    try {
+      final events = await eventProvider.fetchEventsForGroup(groupId);
+      match = events.where((e) => e.id == eventId).firstOrNull;
+    } catch (_) {}
+    if (match == null || match.members.isEmpty) {
+      try {
+        final details = await eventProvider.fetchEventDetails(eventId);
+        match = details.event.copyWith(members: details.members);
+      } catch (_) {}
+    }
+    return match;
+  }
+
+  /// After a draft restore: load the full event so the pre-save membership
+  /// check runs, without touching the restored participants.
+  Future<void> _restoreDraftEvent(int eventId, int groupId) async {
+    final ev = await _resolveEvent(eventId, groupId);
+    if (!mounted || _activeEventId != eventId) return;
+    setState(() {
+      if (ev == null) {
+        // Deleted since the draft was saved.
+        _activeEventId = null;
+        _activeEventName = null;
+        _activeEvent = null;
+      } else {
+        _activeEvent = ev;
+        _activeEventName = ev.displayLabel;
+      }
+    });
+  }
+
+  /// Makes the participants match [ev]'s members: drops selected people who
+  /// aren't in it and adds the members who are missing.
+  void _applyEventParticipants(GroupEvent ev) {
+    if (ev.members.isEmpty) return;
+    final outside =
+        AddExpenseScreen.contactsOutsideEvent(_selectedContactsData, ev);
+    for (final c in outside) {
+      _removeSelectedContact(c);
+    }
+    final currentUserId = _supabase.auth.currentUser?.id;
+    for (final m in ev.members) {
+      if (m.userId == currentUserId) continue;
+      _addSelectedContact({
+        'id': m.userId,
+        'name': m.displayName,
+        'username': m.username,
+        'avatar_url': m.avatarUrl,
+        'is_custom': m.isCustom,
+        'isGroup': false,
+      });
+    }
+    if (outside.isNotEmpty && mounted) {
+      final names = outside.map((c) => c['name'] ?? 'Someone').join(', ');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Removed $names: not in ${ev.displayLabel}'),
+      ));
+    }
+  }
+
+  Future<void> _prefillEventMembers(int eventId, int groupId) async {
+    try {
+      final currentUserId = _supabase.auth.currentUser?.id;
+      final GroupEvent? resolvedEvent = await _resolveEvent(eventId, groupId);
+      final List<GroupEventMember> members =
+          resolvedEvent?.members ?? const [];
+
+      if (!mounted) return;
+      if (resolvedEvent != null) {
+        setState(() {
+          _activeEvent = resolvedEvent;
+          _activeEventId = resolvedEvent.id;
+          _activeEventName = resolvedEvent.displayLabel;
+          if (widget.editingExpense == null &&
+              _totalAmountController.text.isEmpty &&
+              resolvedEvent.currency != null &&
+              resolvedEvent.currency!.isNotEmpty) {
+            _currencyCode = resolvedEvent.currency!;
+            _expenseCurrency.setCurrency(_currencyCode);
+          }
+        });
+      }
+
+      if (widget.editingExpense != null) return;
+
+      if (members.isNotEmpty) {
+        int added = 0;
+        for (final m in members) {
+          if (m.userId == currentUserId) continue;
+          _addSelectedContact({
+            'id': m.userId,
+            'name': m.displayName,
+            'username': m.username,
+            'avatar_url': m.avatarUrl,
+            'is_custom': m.isCustom,
+            'isGroup': false,
+          });
+          added++;
+        }
+        if (mounted) {
+          setState(() => _groupMemberPrefillCount = added);
+        }
+      } else {
+        await _selectGroupMembers(
+          groupId,
+          _activeGroupName ?? 'Group',
+          isPrefill: true,
+        );
+      }
+    } catch (e) {
+      LoggerService.warning('Failed to load event members: $e');
+      await _selectGroupMembers(
+        groupId,
+        _activeGroupName ?? 'Group',
+        isPrefill: true,
+      );
+    }
+  }
+
   Future<void> _selectGroupMembers(int groupId, String groupName,
-      {bool isPrefill = false}) async {
+      {bool isPrefill = false, bool checkLiveEvent = false}) async {
+    final groupChanged = _activeGroupId != null && _activeGroupId != groupId;
     setState(() {
       _activeGroupId = groupId;
       _activeGroupName = groupName;
+      // An event belongs to one group: switching groups drops it.
+      if (groupChanged ||
+          (_activeEvent != null && _activeEvent!.groupId != groupId)) {
+        _activeEventId = null;
+        _activeEventName = null;
+        _activeEvent = null;
+      }
     });
 
     try {
       final currentUserId = _supabase.auth.currentUser?.id;
+
+      if (checkLiveEvent && _activeEventId == null) {
+        try {
+          final eventProvider =
+              Provider.of<EventProvider>(context, listen: false);
+          await eventProvider.fetchEventsForGroup(groupId);
+          final live =
+              eventProvider.liveEventsForUserInGroup(groupId, currentUserId);
+          if (live.length == 1 && mounted) {
+            final ev = live.first;
+            setState(() {
+              _activeEvent = ev;
+              _activeEventId = ev.id;
+              _activeEventName = ev.displayLabel;
+              if (_totalAmountController.text.isEmpty &&
+                  ev.currency != null &&
+                  ev.currency!.isNotEmpty) {
+                _currencyCode = ev.currency!;
+                _expenseCurrency.setCurrency(_currencyCode);
+              }
+            });
+            if (ev.members.isNotEmpty) {
+              int added = 0;
+              for (final m in ev.members) {
+                if (m.userId == currentUserId) continue;
+                _addSelectedContact({
+                  'id': m.userId,
+                  'name': m.displayName,
+                  'username': m.username,
+                  'avatar_url': m.avatarUrl,
+                  'is_custom': m.isCustom,
+                  'isGroup': false,
+                });
+                added++;
+              }
+              if (isPrefill && mounted) {
+                setState(() => _groupMemberPrefillCount = added);
+              }
+              return;
+            }
+          }
+        } catch (e) {
+          LoggerService.warning('Live event auto-select skipped: $e');
+        }
+      }
+
       final members =
           await _contacts.groupMembers(groupId, excludeUserId: currentUserId);
 
@@ -953,6 +801,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     _selectedCategory = exp.categoryName;
     if (exp.groupId != null) {
       _activeGroupId = exp.groupId;
+    }
+    if (exp.eventId != null) {
+      _activeEventId = exp.eventId;
+      _activeEventName = widget.eventName;
+      if (exp.groupId != null) {
+        _prefillEventMembers(exp.eventId!, exp.groupId!);
+      }
     }
     if (exp.splitType == 'manual' || exp.splitType == 'exact') {
       _splitType = SplitType.manual;
@@ -1389,7 +1244,189 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       onTapPayer: _showPayerSelectionDialog,
       statusText: statusText,
       isBalanced: isBalanced,
+      groupName: _activeGroupName,
     );
+  }
+
+  List<String> get _assigneeNames => [
+        'You',
+        ..._selectedContactsData
+            .where((c) => c['isGroup'] != true)
+            .map((c) => c['name'].toString()),
+      ];
+
+  Future<void> _clearActiveEvent() async {
+    setState(() {
+      _activeEventId = null;
+      _activeEventName = null;
+      _activeEvent = null;
+    });
+    _scheduleAutoSave();
+  }
+
+  Future<void> _showEventPickerSheet() async {
+    final groupId = _activeGroupId;
+    if (groupId == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+
+    final eventProvider = Provider.of<EventProvider>(context, listen: false);
+    final events = await eventProvider.fetchEventsForGroup(groupId);
+    if (!mounted) return;
+    final visible = events.where((e) => !e.isArchived).toList();
+
+    final picked = await showModalBottomSheet<int?>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 8, bottom: 10),
+                child: Text(
+                  'Tag Event in ${_activeGroupName ?? 'Group'}',
+                  style: Theme.of(ctx).textTheme.titleLarge,
+                ),
+              ),
+              ListTile(
+                leading: const CircleAvatar(child: Icon(Icons.group_outlined)),
+                title: const Text('General group expense'),
+                subtitle: const Text('Not part of a specific event'),
+                trailing: _activeEventId == null
+                    ? Icon(Icons.check_circle,
+                        color: Theme.of(ctx).colorScheme.primary)
+                    : null,
+                onTap: () => Navigator.pop(ctx, -1),
+              ),
+              if (visible.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('No events in this group yet.'),
+                )
+              else
+                for (final ev in visible)
+                  ListTile(
+                    leading: CircleAvatar(
+                      child: Text(
+                        ev.emoji?.isNotEmpty == true ? ev.emoji! : '📅',
+                      ),
+                    ),
+                    title: Text(ev.displayLabel),
+                    subtitle: Text(
+                      '${ev.members.length} going${ev.isLive ? ' · Live' : (ev.isEnded ? ' · Ended' : '')}',
+                    ),
+                    trailing: _activeEventId == ev.id
+                        ? Icon(Icons.check_circle,
+                            color: Theme.of(ctx).colorScheme.primary)
+                        : null,
+                    onTap: () => Navigator.pop(ctx, ev.id),
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || picked == null) return;
+    if (picked == -1) {
+      await _clearActiveEvent();
+      return;
+    }
+
+    var selectedEv = visible.where((e) => e.id == picked).firstOrNull;
+    if (selectedEv != null && selectedEv.members.isEmpty) {
+      selectedEv = await _resolveEvent(selectedEv.id, groupId) ?? selectedEv;
+      if (!mounted) return;
+    }
+    if (selectedEv != null) {
+      final ev = selectedEv;
+      _applyEventParticipants(ev);
+      setState(() {
+        _activeEvent = ev;
+        _activeEventId = ev.id;
+        _activeEventName = ev.displayLabel;
+        if (_totalAmountController.text.isEmpty &&
+            ev.currency != null &&
+            ev.currency!.isNotEmpty) {
+          _currencyCode = ev.currency!;
+          _expenseCurrency.setCurrency(_currencyCode);
+        }
+      });
+      _scheduleAutoSave();
+    }
+  }
+
+  Future<bool> _maybeAddContactToActiveEvent(
+      Map<String, dynamic> contact) async {
+    final ev = _activeEvent;
+    if (ev == null || ev.members.isEmpty) return true;
+    final id = (contact['linked_user_id'] ?? contact['id'])?.toString() ?? '';
+    if (id.isEmpty || ev.hasMember(id)) return true;
+
+    final name = (contact['name'] ?? 'This person').toString();
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Add $name to ${ev.name}?'),
+        content: Text(
+          '$name is not in "${ev.displayLabel}" yet. Add them to this event, or clear the event tag for this expense?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'clear_event'),
+            child: const Text('Clear event'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, 'add'),
+            child: Text('Add to ${ev.name}'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || choice == null || choice == 'cancel') return false;
+    if (choice == 'clear_event') {
+      await _clearActiveEvent();
+      return true;
+    }
+
+    try {
+      final isCustom = contact['is_custom'] == true &&
+          (contact['linked_user_id']?.toString().isEmpty ?? true);
+      await Provider.of<EventProvider>(context, listen: false).addMemberToEvent(
+        eventId: ev.id,
+        groupId: ev.groupId,
+        memberId: id,
+        isCustom: isCustom,
+      );
+      if (mounted) {
+        setState(() {
+          _activeEvent = ev.copyWith(
+            members: [
+              ...ev.members,
+              GroupEventMember(
+                userId: id,
+                isCustom: isCustom,
+                fullName: name,
+              ),
+            ],
+          );
+        });
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        _showSaveError('Could not add $name to event: ${friendlyError(e)}');
+      }
+      return false;
+    }
   }
 
   Widget _buildMainContent() {
@@ -1405,38 +1442,46 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
               child: SingleChildScrollView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: const EdgeInsets.all(16.0),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (_activeGroupName != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: InputChip(
-                          avatar: const Icon(Icons.group, size: 18),
-                          label: Text('Group: $_activeGroupName'),
-                          onDeleted: () {
-                            setState(() {
-                              _activeGroupId = null;
-                              _activeGroupName = null;
-                            });
-                            _scheduleAutoSave();
-                          },
-                        ),
-                      ),
+                    _buildHeroDetailsCard(),
+                    const SizedBox(height: 14),
                     ContactSelectorSection(
                       searchController: _searchController,
                       searchQuery: _searchQuery,
                       availableContacts: _availableContacts,
                       selectedContacts: _selectedContactsData,
+                      activeGroupName: _activeGroupName,
+                      activeEventLabel: _activeEvent?.displayLabel ?? _activeEventName,
+                      onTapEvent:
+                          _activeGroupId != null ? _showEventPickerSheet : null,
+                      onClearEvent: _clearActiveEvent,
+                      onClearGroup: () {
+                        setState(() {
+                          _activeGroupId = null;
+                          _activeGroupName = null;
+                          _activeEventId = null;
+                          _activeEventName = null;
+                          _activeEvent = null;
+                        });
+                        _scheduleAutoSave();
+                      },
                       onContactSelected: (contact) async {
                         if (contact['isGroup'] == true) {
                           final gid = contact['id'] as int?;
                           final gname = contact['name']?.toString() ?? 'Group';
                           if (gid != null) {
-                            await _selectGroupMembers(gid, gname);
+                            await _selectGroupMembers(
+                              gid,
+                              gname,
+                              checkLiveEvent: widget.editingExpense == null,
+                            );
                           }
                         } else {
+                          final ok = await _maybeAddContactToActiveEvent(contact);
+                          if (!ok || !mounted) return;
                           _addSelectedContact(contact);
                         }
                         _scheduleAutoSave();
@@ -1453,7 +1498,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                         _scheduleAutoSave();
                       },
                     ),
-                    _buildBasicExpenseDetails(),
+                    const SizedBox(height: 14),
                     SplitOptionsWidget(
                       tabController: _tabController,
                       splitType: _splitType,
@@ -1465,6 +1510,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       payerId: _payerId,
                       isMultiplePayers: _isMultiplePayers,
                       payerAmounts: _payerAmounts,
+                      payerSummary: _payerSummaryText,
+                      onTapPayer: _showPayerSelectionDialog,
                       onSplitTypeChanged: (type) {
                         setState(() {
                           _splitType = type;
@@ -1475,27 +1522,29 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                         _updateSplitAmounts();
                       },
                     ),
+                    const SizedBox(height: 14),
                     ReceiptScannerSection(
                       billEntries: _billEntries,
+                      inlineRowKey: _inlineRowKey,
+                      availableAssignees: _assigneeNames,
                       onBatchAssign: _billEntries.isNotEmpty
                           ? _showBatchAssignmentOptions
                           : null,
                       onEditItem: _assignItemToContacts,
-                      onAddEntry: _addBillEntry,
+                      onUpdateItem: _updateBillEntry,
+                      onAddEntry: (desc, amt, type) =>
+                          _addBillEntry(desc, amt, type),
+                      onAddEntryWithAssignees: (desc, amt, type, assigned) =>
+                          _addBillEntry(desc, amt, type, assigned),
                       onDeleteItem: _deleteBillEntry,
                       onAssignAllToItem: (index) {
                         if (index < 0 || index >= _billEntries.length) return;
-                        final allNames = [
-                          'You',
-                          ..._selectedContactsData
-                              .map((c) => c['name'].toString()),
-                        ];
                         setState(() {
                           final item = _billEntries[index];
                           _billEntries[index] = BillEntry(
                             description: item.description,
                             amount: item.amount,
-                            assignedTo: allNames,
+                            assignedTo: _assigneeNames,
                             type: item.type,
                           );
                           _updateAmountsBasedOnItemAssignments();
@@ -1515,7 +1564,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                         _scheduleAutoSave();
                       },
                     ),
-                    const SizedBox(height: 80), // Space for button
+                    const SizedBox(height: 80),
                   ],
                 ),
               ),
@@ -1526,154 +1575,306 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     );
   }
 
-  Widget _buildBasicExpenseDetails() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Expense Details',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        const SizedBox(height: 16),
+  IconData _categoryIcon(String? category) {
+    switch (category) {
+      case 'Food & Drinks':
+        return Icons.restaurant_outlined;
+      case 'Transportation':
+        return Icons.directions_car_outlined;
+      case 'Entertainment':
+        return Icons.movie_outlined;
+      case 'Shopping':
+        return Icons.shopping_bag_outlined;
+      case 'Utilities':
+        return Icons.bolt_outlined;
+      case 'Rent':
+        return Icons.home_outlined;
+      default:
+        return Icons.category_outlined;
+    }
+  }
 
-        // Description
-        TextFormField(
-          controller: _descriptionController,
-          decoration: const InputDecoration(
-            labelText: 'Description',
-            prefixIcon: Icon(Icons.description),
-          ),
-          validator: (value) {
-            if (value == null || value.isEmpty) {
-              return 'Please enter a description';
-            }
-            return null;
-          },
-        ),
-        const SizedBox(height: 16),
+  String _formatShortDate(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = today.subtract(const Duration(days: 1));
+    final target = DateTime(d.year, d.month, d.day);
+    if (target == today) return 'Today';
+    if (target == yesterday) return 'Yesterday';
+    return DateFormat('MMM d, yyyy').format(d);
+  }
 
-        // Date
-        InkWell(
-          onTap: () => _selectDate(context),
-          child: InputDecorator(
-            decoration: const InputDecoration(
-              labelText: 'Date',
-              prefixIcon: Icon(Icons.calendar_today),
-            ),
-            child: Text(
-              DateFormat('MMM dd, yyyy').format(_selectedDate),
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // Category
-        DropdownButtonFormField<String>(
-          initialValue: _selectedCategory,
-          decoration: const InputDecoration(
-            labelText: 'Category',
-            prefixIcon: Icon(Icons.category),
-          ),
-          items: _categories.map((String category) {
-            return DropdownMenuItem<String>(
-              value: category,
-              child: Text(category),
-            );
-          }).toList(),
-          onChanged: (value) {
-            setState(() {
-              _selectedCategory = value;
-            });
-          },
-          validator: (value) {
-            if (value == null || value.isEmpty) {
-              return 'Please select a category';
-            }
-            return null;
-          },
-        ),
-        const SizedBox(height: 16),
-
-        // Total Amount
-        TextFieldTapRegion(
+  Future<void> _selectCategorySheet() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TextFormField(
-                controller: _totalAmountController,
-                focusNode: _totalAmountFocusNode,
-                decoration: InputDecoration(
-                  labelText: 'Total Amount',
-                  prefixIcon: _buildCurrencyPicker(),
+              Padding(
+                padding: const EdgeInsets.only(left: 8, bottom: 12),
+                child: Text(
+                  'Select Category',
+                  style: theme.textTheme.titleLarge,
                 ),
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: [
-                  AmountCalculator.inputFormatter,
-                ],
-                validator: (value) {
-                  if (value == null || value.isEmpty) {
-                    return 'Please enter the total amount';
-                  }
-                  final cents = Money.parseCents(value);
-                  if (cents == null) {
-                    return 'Please enter a valid amount';
-                  }
-                  if (cents <= 0) {
-                    return 'Amount must be greater than zero';
-                  }
-                  return null;
-                },
-                onChanged: (_) => _updateSplitAmounts(),
-                onFieldSubmitted: (_) {
-                  if (AmountCalculator.resolveController(
-                      _totalAmountController)) {
-                    _updateSplitAmounts();
-                  }
-                },
               ),
-              if (_totalAmountFocusNode.hasFocus)
-                AmountCalculatorBar(
-                  controller: _totalAmountController,
-                  focusNode: _totalAmountFocusNode,
-                  currencySymbol: _currencySymbol,
-                  onChanged: _updateSplitAmounts,
+              for (final cat in _categories)
+                ListTile(
+                  leading: CircleAvatar(
+                    radius: 18,
+                    backgroundColor: _selectedCategory == cat
+                        ? colorScheme.primaryContainer
+                        : colorScheme.surfaceContainerHighest,
+                    child: Icon(
+                      _categoryIcon(cat),
+                      size: 18,
+                      color: _selectedCategory == cat
+                          ? colorScheme.onPrimaryContainer
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  title: Text(
+                    cat,
+                    style: TextStyle(
+                      fontWeight: _selectedCategory == cat
+                          ? FontWeight.w600
+                          : FontWeight.normal,
+                    ),
+                  ),
+                  trailing: _selectedCategory == cat
+                      ? Icon(Icons.check_circle, color: colorScheme.primary)
+                      : null,
+                  onTap: () => Navigator.pop(ctx, cat),
                 ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedCategory = picked;
+        _categoryManuallySelected = true;
+      });
+      _scheduleAutoSave();
+    }
+  }
 
-        // Paid by selector (prominent card so it's never missed)
-        Card(
-          margin: EdgeInsets.zero,
-          color: Theme.of(context)
-              .colorScheme
-              .primaryContainer
-              .withValues(alpha: 0.35),
-          child: ListTile(
-            leading: CircleAvatar(
-              backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-              child: Icon(
-                _isMultiplePayers
-                    ? Icons.group
-                    : (_payerId == 'you' ? Icons.person : Icons.face),
-                color: Theme.of(context).colorScheme.onPrimaryContainer,
+  Widget _buildHeroDetailsCard() {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Hero Total Amount
+            TextFieldTapRegion(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextFormField(
+                    controller: _totalAmountController,
+                    focusNode: _totalAmountFocusNode,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Total Amount',
+                      hintText: '0.00',
+                      prefixIcon: _buildCurrencyPicker(),
+                      filled: true,
+                      fillColor: colorScheme.surfaceContainerHighest
+                          .withValues(alpha: 0.4),
+                    ),
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [
+                      AmountCalculator.inputFormatter,
+                    ],
+                    validator: (value) {
+                      if (value == null || value.isEmpty) {
+                        return 'Please enter the total amount';
+                      }
+                      final cents = Money.parseCents(value);
+                      if (cents == null) {
+                        return 'Please enter a valid amount';
+                      }
+                      if (cents <= 0) {
+                        return 'Amount must be greater than zero';
+                      }
+                      return null;
+                    },
+                    onChanged: (_) => _updateSplitAmounts(),
+                    onFieldSubmitted: (_) {
+                      if (AmountCalculator.resolveController(
+                          _totalAmountController)) {
+                        _updateSplitAmounts();
+                      }
+                    },
+                  ),
+                  if (_totalAmountFocusNode.hasFocus)
+                    AmountCalculatorBar(
+                      controller: _totalAmountController,
+                      focusNode: _totalAmountFocusNode,
+                      currencySymbol: _currencySymbol,
+                      onChanged: _updateSplitAmounts,
+                    ),
+                ],
               ),
             ),
-            title: Text(
-              'Paid by: $_payerSummaryText',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            subtitle: const Text('Tap to change who paid'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _showPayerSelectionDialog,
-          ),
-        ),
+            const SizedBox(height: 12),
 
-        const SizedBox(height: 20),
-      ],
+            // Description
+            TextFormField(
+              controller: _descriptionController,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: 'Description',
+                hintText: 'What was this for?',
+                prefixIcon: Icon(Icons.description_outlined, size: 20),
+                isDense: true,
+              ),
+              onChanged: (_) {
+                if (!_categoryManuallySelected) {
+                  setState(() => _guessCategory());
+                }
+              },
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Please enter a description';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 12),
+
+            // Compact Date + Category pill row
+            Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _selectDate(context),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: theme.dividerColor),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.calendar_today_outlined,
+                              size: 16, color: colorScheme.onSurfaceVariant),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _formatShortDate(_selectedDate),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: InkWell(
+                    onTap: _selectCategorySheet,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: theme.dividerColor),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _categoryIcon(_selectedCategory),
+                            size: 16,
+                            color: AppSemanticColors.positive(context),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _selectedCategory ?? 'Category',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          Icon(Icons.expand_more,
+                              size: 16, color: colorScheme.onSurfaceVariant),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_isDateOutsideActiveEvent()) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(Icons.info_outline,
+                      size: 14, color: AppSemanticColors.warning(context)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'This date is outside ${_activeEvent!.name}\'s dates',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: AppSemanticColors.warning(context),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
     );
+  }
+
+  bool _isDateOutsideActiveEvent() {
+    final ev = _activeEvent;
+    if (ev == null) return false;
+    if (ev.startDate == null && ev.endDate == null) return false;
+    final d = DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
+    if (ev.startDate != null) {
+      final s = DateTime(
+          ev.startDate!.year, ev.startDate!.month, ev.startDate!.day);
+      if (d.isBefore(s)) return true;
+    }
+    if (ev.endDate != null) {
+      final e =
+          DateTime(ev.endDate!.year, ev.endDate!.month, ev.endDate!.day);
+      if (d.isAfter(e)) return true;
+    }
+    return false;
   }
 
   Widget _buildBottomButton() {
@@ -1723,37 +1924,47 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
   Future<void> _scanReceipt() async {
     try {
-      // Show image source options
-      showDialog(
+      FocusManager.instance.primaryFocus?.unfocus();
+      showModalBottomSheet<void>(
         context: context,
-        builder: (context) => SimpleDialog(
-          title: const Text('Select Image Source'),
-          children: [
-            SimpleDialogOption(
-              onPressed: () {
-                Navigator.pop(context);
-                _getImageAndProcess(ImageSource.camera);
-              },
-              child: const ListTile(
-                leading: Icon(Icons.camera_alt),
-                title: Text('Camera'),
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Scan Receipt',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                ),
               ),
-            ),
-            SimpleDialogOption(
-              onPressed: () {
-                Navigator.pop(context);
-                _getImageAndProcess(ImageSource.gallery);
-              },
-              child: const ListTile(
-                leading: Icon(Icons.photo_library),
-                title: Text('Gallery'),
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined),
+                title: const Text('Take a photo'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _getImageAndProcess(ImageSource.camera);
+                },
               ),
-            ),
-          ],
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Choose from gallery'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _getImageAndProcess(ImageSource.gallery);
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
+          ),
         ),
       );
     } catch (e) {
-      LoggerService.error('Error showing image source dialog', e);
+      LoggerService.error('Error showing image source sheet', e);
     }
   }
 
@@ -1995,12 +2206,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     FocusManager.instance.primaryFocus?.unfocus();
     showModalBottomSheet(
       context: context,
-      builder: (context) => Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
             Text(
               'Assign All Items To',
               style: Theme.of(context).textTheme.titleLarge,
@@ -2097,6 +2311,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -2213,17 +2428,18 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
   /// Adds a row from the inline add line, shared with everyone by default.
   /// Items go before taxes and discounts so those stay at the bottom.
-  void _addBillEntry(String description, double amount, BillEntryType type) {
-    final allNames = [
-      'You',
-      ..._selectedContactsData.map((c) => c['name'].toString()),
-    ];
+  void _addBillEntry(String description, double amount, BillEntryType type,
+      [List<String>? assignedTo]) {
+    final effectiveAssignees =
+        (assignedTo != null && assignedTo.isNotEmpty)
+            ? List<String>.from(assignedTo)
+            : _assigneeNames;
     setState(() {
       _noItemsExtractedFromScan = false;
       final entry = BillEntry(
         description: description,
         amount: amount,
-        assignedTo: allNames,
+        assignedTo: effectiveAssignees,
         type: type,
       );
       if (type == BillEntryType.item) {
@@ -2237,6 +2453,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       } else {
         _billEntries.add(entry);
       }
+      _recalculateTotalFromBillEntries();
+      _updateAmountsBasedOnItemAssignments();
+    });
+    _scheduleAutoSave();
+  }
+
+  void _updateBillEntry(int index, BillEntry updated) {
+    if (index < 0 || index >= _billEntries.length) return;
+    setState(() {
+      _billEntries[index] = updated;
       _recalculateTotalFromBillEntries();
       _updateAmountsBasedOnItemAssignments();
     });
@@ -2522,6 +2748,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           content: Text('Please select at least one friend or group')));
       return;
     }
+
+    // Commit any valid pending line-item typed in the inline row so it isn't lost.
+    if (_inlineRowKey.currentState?.hasPendingInput == true) {
+      _inlineRowKey.currentState!.tryCommitPending();
+    }
+    if (AmountCalculator.resolveController(_totalAmountController)) {
+      _updateSplitAmounts();
+    }
+
     if (!_formKey.currentState!.validate()) return;
 
     // A group chip (e.g. restored from an older draft) is expanded into its
@@ -2532,6 +2767,18 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       _selectedContactsData.remove(g);
       final gid = g['id'];
       if (gid is int) await _selectGroupMembers(gid, g['name'].toString());
+    }
+    if (!mounted) return;
+
+    // Ensure every participant belongs to the active event (offering an inline
+    // "Add X to <Event>?" prompt instead of hitting an RPC rejection).
+    if (_activeEvent != null && _activeEvent!.members.isNotEmpty) {
+      for (final c in List<Map<String, dynamic>>.from(_selectedContactsData)) {
+        if (c['isGroup'] == true) continue;
+        final ok = await _maybeAddContactToActiveEvent(c);
+        if (!ok) return;
+        if (_activeEvent == null) break;
+      }
     }
     if (!mounted) return;
 
@@ -2554,6 +2801,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       'currency': currencyCode,
       'date': _selectedDate.toIso8601String(),
       'group_id': _activeGroupId,
+      'event_id': _activeEventId,
       'category_id': _getCategoryId(_selectedCategory),
       'split_type': _getSplitTypeString(_splitType),
     };
@@ -2617,6 +2865,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
       // Keep the loader up until the previous screen's data is current.
       try {
+        if (_activeEventId != null && mounted) {
+          Provider.of<EventProvider>(context, listen: false)
+              .invalidateEvent(_activeEventId!, groupId: _activeGroupId);
+        }
         await Future.wait([
           expenseProvider.fetchExpenses(force: true),
           expenseProvider.fetchUserOverallBalances(force: true),

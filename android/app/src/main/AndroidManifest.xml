@@ -53,7 +53,42 @@
                     android:scheme="io.supabase.shaire"
                     android:host="add-friend" />
             </intent-filter>
+            <!-- Home Screen Widget deep links & configuration -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="es.antonborri.home_widget.action.LAUNCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="shaire" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".AddExpenseWidgetProvider"
+            android:exported="true"
+            android:label="Shaire Add Expense">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/add_expense_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".QuickFriendsWidgetProvider"
+            android:exported="true"
+            android:label="Shaire Quick Friends">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/quick_friends_widget_info" />
+        </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

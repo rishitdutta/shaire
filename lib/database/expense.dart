@@ -11,6 +11,7 @@ class Expense {
   final DateTime date;
   final String createdBy;
   final int? groupId;
+  final int? eventId;
   final int? categoryId;
   final String? receiptImageUrl;
   final String splitType;
@@ -28,6 +29,7 @@ class Expense {
     required this.date,
     required this.createdBy,
     this.groupId,
+    this.eventId,
     this.categoryId,
     this.receiptImageUrl,
     required this.splitType,
@@ -46,6 +48,7 @@ class Expense {
           json['date'] != null ? DateTime.parse(json['date']) : DateTime.now(),
       createdBy: json['created_by'] ?? '',
       groupId: json['group_id'],
+      eventId: (json['event_id'] as num?)?.toInt(),
       categoryId: json['category_id'],
       receiptImageUrl: json['receipt_image_url'],
       splitType: json['split_type'] ?? 'equal',
@@ -68,6 +71,7 @@ class Expense {
       'date': date.toIso8601String(),
       'created_by': createdBy,
       'group_id': groupId,
+      if (eventId != null) 'event_id': eventId,
       'category_id': categoryId,
       'receipt_image_url': receiptImageUrl,
       'split_type': splitType,

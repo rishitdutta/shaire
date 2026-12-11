@@ -17,6 +17,8 @@ class ExpenseDraft {
   final int? currentReceiptId;
   final int? groupId;
   final String? groupName;
+  final int? eventId;
+  final String? eventName;
   final dynamic friendId;
   final String? friendName;
   final String payerId;
@@ -39,6 +41,8 @@ class ExpenseDraft {
     this.currentReceiptId,
     this.groupId,
     this.groupName,
+    this.eventId,
+    this.eventName,
     this.friendId,
     this.friendName,
     this.payerId = 'you',
@@ -77,6 +81,8 @@ class ExpenseDraft {
         'currentReceiptId': currentReceiptId,
         'groupId': groupId,
         'groupName': groupName,
+        'eventId': eventId,
+        'eventName': eventName,
         'friendId': friendId,
         'friendName': friendName,
         'payerId': payerId,
@@ -122,6 +128,8 @@ class ExpenseDraft {
       currentReceiptId: json['currentReceiptId'] as int?,
       groupId: json['groupId'] as int?,
       groupName: json['groupName'] as String?,
+      eventId: json['eventId'] as int?,
+      eventName: json['eventName'] as String?,
       friendId: json['friendId'],
       friendName: json['friendName'] as String?,
       payerId: json['payerId'] as String? ?? 'you',

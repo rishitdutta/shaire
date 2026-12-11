@@ -15,6 +15,7 @@ import '../services/realtime_service.dart';
 import '../services/session_service.dart';
 import '../services/supabase_batch.dart';
 import '../services/friendly_error.dart';
+import '../services/widget_sync_service.dart';
 
 class ExpenseProvider with ChangeNotifier {
   final SupabaseClient supabase = Supabase.instance.client;
@@ -561,6 +562,11 @@ class ExpenseProvider with ChangeNotifier {
       }
       _youGet = _totalsByCurrency[_balanceCurrency]?.youGet ?? 0.0;
       _youOwe = _totalsByCurrency[_balanceCurrency]?.youOwe ?? 0.0;
+      unawaited(WidgetSyncService.instance.syncBalances(
+        youGet: _youGet,
+        youOwe: _youOwe,
+        currencyCode: _balanceCurrency,
+      ));
       notifyListeners();
     } catch (e) {
       LoggerService.error('Error calculating overall balances', e);

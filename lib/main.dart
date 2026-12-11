@@ -4,11 +4,14 @@ import 'package:flutter/services.dart';
 import 'screens/home_screen.dart';
 import 'screens/groups_screen.dart';
 import 'screens/add_expense_screen.dart';
+import 'screens/event_details_screen.dart';
 import 'screens/expenses_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/landing_screen.dart';
+import 'screens/widget_settings_screen.dart';
 import 'theme/theme.dart';
 import 'providers/currency_provider.dart';
+import 'providers/event_provider.dart';
 import 'providers/expense_provider.dart';
 import 'providers/group_provider.dart';
 import 'providers/user_spending_analytics_provider.dart';
@@ -25,9 +28,12 @@ import 'services/offline_queue_service.dart';
 import 'services/realtime_service.dart';
 import 'services/session_service.dart';
 import 'widgets/notifications_sheet.dart';
+import 'services/deep_link_service.dart';
 import 'services/env_config.dart';
 import 'services/local_notification_service.dart';
 import 'services/logger_service.dart';
+import 'services/widget_sync_service.dart';
+import 'widgets/friend_quick_action_modal.dart';
 
 /// Breakpoint (logical px) at which the shell switches from the phone bottom
 /// bar to a tablet/desktop navigation rail.
@@ -72,6 +78,8 @@ Future<void> main() async {
   RealtimeService.instance.start();
   OfflineQueueService.instance.init();
   LocalNotificationService.instance.init();
+  await WidgetSyncService.instance.init();
+  await DeepLinkService.instance.init();
 
   runApp(
     MultiProvider(
@@ -85,6 +93,7 @@ Future<void> main() async {
             ..syncFromProfile(user.userData?['currency']?.toString()),
         ),
         ChangeNotifierProvider(create: (context) => GroupProvider()),
+        ChangeNotifierProvider(create: (context) => EventProvider()),
         ChangeNotifierProvider(create: (context) => ExpenseProvider()),
         ChangeNotifierProvider(create: (context) => AnalyticsProvider()),
         ChangeNotifierProvider(create: (context) => PredictionProvider()),
@@ -367,12 +376,104 @@ class _MainScreenState extends State<MainScreen> {
         _refreshUnreadCount();
       }
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      DeepLinkService.instance.registerHandler(_handleWidgetAction);
+    });
   }
 
   @override
   void dispose() {
+    DeepLinkService.instance.clearHandler();
     _notifSub?.cancel();
     super.dispose();
+  }
+
+  Future<void> _handleWidgetAction(
+    WidgetLaunchAction action, {
+    bool isConfigureLaunch = false,
+  }) async {
+    if (!mounted) return;
+    switch (action.type) {
+      case WidgetActionType.addExpense:
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => AddExpenseScreen(
+              initialScanReceipt: action.scanReceipt,
+              groupId: action.groupId,
+              groupName: action.groupName,
+              eventId: action.eventId,
+              eventName: action.eventName,
+              eventCurrency: action.eventCurrency,
+            ),
+          ),
+        );
+        break;
+      case WidgetActionType.quickExpense:
+        final friendProvider =
+            Provider.of<FriendProvider>(context, listen: false);
+        if (friendProvider.friends.isEmpty) {
+          try {
+            await friendProvider.fetchFriendsAndRequests();
+          } catch (_) {}
+        }
+        if (!mounted) return;
+        final fid = action.friendId!;
+        final match = friendProvider.friends.where((f) {
+          final id = f['id']?.toString();
+          final linked = f['linked_user_id']?.toString();
+          return id == fid || (linked != null && linked == fid);
+        }).firstOrNull;
+
+        final friendMap = match ??
+            <String, dynamic>{
+              'id': fid,
+              'full_name': action.friendName ?? 'Friend',
+              'is_custom': action.isCustom,
+              if (!action.isCustom) 'username': action.friendName ?? 'friend',
+              if (action.linkedUserId != null &&
+                  action.linkedUserId!.isNotEmpty)
+                'linked_user_id': action.linkedUserId,
+            };
+
+        await FriendQuickActionModal.show(
+          context,
+          friend: friendMap,
+          initialDescription: action.tag,
+          onExpenseAdded: () {
+            if (!mounted) return;
+            friendProvider.fetchFriendsAndRequests(force: true);
+            final exp = Provider.of<ExpenseProvider>(context, listen: false);
+            exp.fetchUserOverallBalances(force: true);
+            exp.fetchExpenses(force: true);
+          },
+        );
+        break;
+      case WidgetActionType.configureWidgets:
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => WidgetSettingsScreen(
+              isWidgetConfigureLaunch: isConfigureLaunch,
+            ),
+          ),
+        );
+        break;
+      case WidgetActionType.groupEvent:
+        if (action.groupId != null && action.eventId != null) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => EventDetailsScreen(
+                eventId: action.eventId!,
+                groupId: action.groupId!,
+              ),
+            ),
+          );
+        }
+        break;
+    }
   }
 
   Future<void> _refreshUnreadCount() async {
@@ -413,6 +514,84 @@ class _MainScreenState extends State<MainScreen> {
     // own RouteAware didPopNext hooks — no duplicate fetch needed here.
     Navigator.push(context,
         MaterialPageRoute(builder: (context) => const AddExpenseScreen()));
+  }
+
+  Future<void> _openQuickFriendPicker() async {
+    HapticFeedback.mediumImpact();
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
+    if (friendProvider.friends.isEmpty) {
+      try {
+        await friendProvider.fetchFriendsAndRequests();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+
+    final friends = friendProvider.friends;
+    if (friends.isEmpty) {
+      _openAddExpense();
+      return;
+    }
+
+    final selected = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.6,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(
+                  'Quick Expense With…',
+                  style: Theme.of(ctx).textTheme.titleLarge,
+                ),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: friends.length,
+                  itemBuilder: (ctx, i) {
+                    final f = friends[i];
+                    final name =
+                        (f['full_name'] ?? f['username'] ?? 'Friend').toString();
+                    return ListTile(
+                      leading: CircleAvatar(
+                        child: Text(
+                          name.isNotEmpty ? name[0].toUpperCase() : '?',
+                        ),
+                      ),
+                      title: Text(name),
+                      trailing: const Icon(Icons.bolt_outlined, size: 20),
+                      onTap: () => Navigator.pop(ctx, f),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (selected != null && mounted) {
+      await FriendQuickActionModal.show(
+        context,
+        friend: selected,
+        onExpenseAdded: () {
+          if (!mounted) return;
+          friendProvider.fetchFriendsAndRequests(force: true);
+          final exp = Provider.of<ExpenseProvider>(context, listen: false);
+          exp.fetchUserOverallBalances(force: true);
+          exp.fetchExpenses(force: true);
+        },
+      );
+    }
   }
 
   void _onItemTapped(int index) {
@@ -574,10 +753,13 @@ class _MainScreenState extends State<MainScreen> {
       // the end of the content area.
       floatingActionButton: isWide
           ? null
-          : FloatingActionButton(
-              onPressed: _openAddExpense,
-              tooltip: 'Add Expense',
-              child: const Icon(Icons.add),
+          : GestureDetector(
+              onLongPress: _openQuickFriendPicker,
+              child: FloatingActionButton(
+                onPressed: _openAddExpense,
+                tooltip: 'Add Expense (Hold for Quick Expense)',
+                child: const Icon(Icons.add),
+              ),
             ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       bottomNavigationBar: isWide

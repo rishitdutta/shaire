@@ -23,6 +23,7 @@ class ExpenseWriteService {
     'currency',
     'date',
     'group_id',
+    'event_id',
     'category_id',
     'receipt_image_url',
     'split_type',
@@ -92,8 +93,10 @@ class ExpenseWriteService {
     int? expenseId,
   ) async {
     final now = DateTime.now().toIso8601String();
-    // A database without the RPC also predates the kind column.
-    payload = Map.of(payload)..remove('kind');
+    // A database without the RPC also predates the kind & event_id columns.
+    payload = Map.of(payload)
+      ..remove('kind')
+      ..remove('event_id');
     int id;
     if (expenseId == null) {
       final inserted = await supabase

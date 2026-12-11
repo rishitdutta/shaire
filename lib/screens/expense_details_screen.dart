@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/expense.dart';
+import '../database/group_event.dart';
 import 'package:provider/provider.dart';
 import '../providers/currency_provider.dart';
+import '../providers/event_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/user_provider.dart';
@@ -50,6 +53,8 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
   bool _loading = true;
   bool _isDownloadingPdf = false;
   bool _isDeleting = false;
+  bool _isMovingEvent = false;
+  int? _currentEventId;
   List<_ParticipantItem> _participants = [];
   List<Map<String, dynamic>> _editLogs = [];
   String _payerName = 'You';
@@ -57,7 +62,20 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
   @override
   void initState() {
     super.initState();
+    _currentEventId = widget.expense.eventId;
     _loadExpenseDetails();
+    final gid = widget.expense.groupId;
+    if (gid != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(
+          context
+              .read<EventProvider>()
+              .fetchEventsForGroup(gid)
+              .catchError((_) => const <GroupEvent>[]),
+        );
+      });
+    }
   }
 
   Future<void> _loadExpenseDetails() async {
@@ -504,18 +522,24 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                           'paid_amount': p.paidAmount,
                         })
                     .toList();
-                final changed = await Navigator.push<bool>(
-                  context,
+                final eventProvider = context.read<EventProvider>();
+                final activeEvent = _currentEventId != null
+                    ? eventProvider.findEvent(_currentEventId!)
+                    : null;
+                final navigator = Navigator.of(context);
+                final changed = await navigator.push<bool>(
                   MaterialPageRoute(
                     builder: (_) => AddExpenseScreen(
                       editingExpense: widget.expense,
                       initialParticipants: initialParts,
                       groupId: widget.expense.groupId,
+                      eventId: _currentEventId,
+                      eventName: activeEvent?.displayLabel,
                     ),
                   ),
                 );
                 if (changed == true && mounted) {
-                  Navigator.pop(context, true);
+                  navigator.pop(true);
                 }
               },
             ),
@@ -617,6 +641,9 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                           label: Text('Paid by $_payerName'),
                           visualDensity: VisualDensity.compact,
                         ),
+                        if (widget.expense.groupId != null &&
+                            !widget.expense.isSettlement)
+                          _buildEventActionChip(context),
                       ],
                     ),
                   ],
@@ -929,4 +956,188 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
       ),
     );
   }
+
+  Widget _buildEventActionChip(BuildContext context) {
+    final eventProvider = context.watch<EventProvider>();
+    final GroupEvent? activeEvent =
+        _currentEventId != null ? eventProvider.findEvent(_currentEventId!) : null;
+    final label = _isMovingEvent
+        ? 'Moving...'
+        : activeEvent != null
+            ? '${activeEvent.displayLabel} ▾'
+            : _currentEventId != null
+                ? 'Event #$_currentEventId ▾'
+                : 'No event · Move';
+
+    return ActionChip(
+      avatar: _isMovingEvent
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(
+              _currentEventId != null
+                  ? Icons.event_available_outlined
+                  : Icons.event_note_outlined,
+              size: 16,
+            ),
+      label: Text(label),
+      visualDensity: VisualDensity.compact,
+      onPressed: _isMovingEvent ? null : _showMoveToEventSheet,
+    );
+  }
+
+  Future<void> _showMoveToEventSheet() async {
+    final groupId = widget.expense.groupId;
+    if (groupId == null) return;
+
+    final eventProvider = context.read<EventProvider>();
+    try {
+      await eventProvider.fetchEventsForGroup(groupId);
+    } catch (_) {}
+    if (!mounted) return;
+
+    final events = eventProvider
+        .eventsForGroup(groupId)
+        .where((e) => !e.isArchived || e.id == _currentEventId)
+        .toList();
+
+    final picked = await showModalBottomSheet<_MoveEventSelection>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                child: Text(
+                  'Move expense to event',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.layers_clear_outlined),
+                title: const Text('No event'),
+                subtitle: const Text('Keep as a regular group expense'),
+                trailing: _currentEventId == null
+                    ? Icon(Icons.check,
+                        color: Theme.of(ctx).colorScheme.primary)
+                    : null,
+                onTap: () => Navigator.pop(ctx, const _MoveEventSelection(null)),
+              ),
+              if (events.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  child: Text('No events in this group yet.'),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: events.length,
+                    itemBuilder: (_, index) {
+                      final ev = events[index];
+                      final isSelected = ev.id == _currentEventId;
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor:
+                              Theme.of(ctx).colorScheme.primaryContainer,
+                          child: Text(
+                            ev.emoji?.trim().isNotEmpty == true
+                                ? ev.emoji!
+                                : '📅',
+                          ),
+                        ),
+                        title: Text(ev.name),
+                        subtitle: Text(
+                          '${ev.members.length} members'
+                          '${ev.isEnded ? ' · Ended' : ''}',
+                        ),
+                        trailing: isSelected
+                            ? Icon(Icons.check,
+                                color: Theme.of(ctx).colorScheme.primary)
+                            : null,
+                        onTap: () => Navigator.pop(
+                            ctx, _MoveEventSelection(ev.id)),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (picked == null || picked.eventId == _currentEventId || !mounted) {
+      return;
+    }
+
+    setState(() => _isMovingEvent = true);
+    try {
+      final targetEvent = picked.eventId != null
+          ? eventProvider.findEvent(picked.eventId!)
+          : null;
+      if (targetEvent != null) {
+        for (final p in _participants) {
+          if (!targetEvent.hasMember(p.id)) {
+            await eventProvider.addMemberToEvent(
+              eventId: targetEvent.id,
+              groupId: groupId,
+              memberId: p.id,
+              isCustom: p.isCustom,
+            );
+          }
+        }
+      }
+
+      await eventProvider.moveExpenseToEvent(
+        expense: widget.expense,
+        targetEventId: picked.eventId,
+      );
+      if (mounted) {
+        await context.read<ExpenseProvider>().fetchExpenses(force: true);
+      }
+      if (!mounted) return;
+      setState(() => _currentEventId = picked.eventId);
+      final targetLabel = targetEvent?.displayLabel;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            targetLabel != null
+                ? 'Moved to $targetLabel'
+                : 'Removed from event',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              friendlyError(e, fallback: 'Could not move expense to event.'),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isMovingEvent = false);
+      }
+    }
+  }
+}
+
+class _MoveEventSelection {
+  final int? eventId;
+  const _MoveEventSelection(this.eventId);
 }

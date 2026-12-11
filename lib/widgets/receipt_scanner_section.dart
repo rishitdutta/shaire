@@ -26,11 +26,14 @@ class ReceiptScannerSection extends StatelessWidget {
   final List<BillEntry> billEntries;
   final VoidCallback? onBatchAssign;
   final Function(BillEntry item, int index) onEditItem;
+  final void Function(int index, BillEntry updated)? onUpdateItem;
   final VoidCallback? onDownloadPdf;
 
   /// Adds a row typed into the inline "add" line at the end of the list.
   final void Function(String description, double amount, BillEntryType type)?
       onAddEntry;
+  final void Function(String description, double amount, BillEntryType type,
+      List<String> assignedTo)? onAddEntryWithAssignees;
   final Function(int index)? onDeleteItem;
   final Function(int index)? onAssignAllToItem;
   final File? receiptImageFile;
@@ -38,14 +41,18 @@ class ReceiptScannerSection extends StatelessWidget {
   final VoidCallback? onRemoveReceipt;
   final VoidCallback? onScanReceipt;
   final bool showNoItemsWarning;
+  final List<String> availableAssignees;
+  final GlobalKey<InlineAddEntryRowState>? inlineRowKey;
 
   const ReceiptScannerSection({
     super.key,
     required this.billEntries,
     required this.onBatchAssign,
     required this.onEditItem,
+    this.onUpdateItem,
     this.onDownloadPdf,
     this.onAddEntry,
+    this.onAddEntryWithAssignees,
     this.onDeleteItem,
     this.onAssignAllToItem,
     this.receiptImageFile,
@@ -53,6 +60,8 @@ class ReceiptScannerSection extends StatelessWidget {
     this.onRemoveReceipt,
     this.onScanReceipt,
     this.showNoItemsWarning = false,
+    this.availableAssignees = const [],
+    this.inlineRowKey,
   });
 
   @override
@@ -61,57 +70,112 @@ class ReceiptScannerSection extends StatelessWidget {
         (receiptImageUrl != null && receiptImageUrl!.isNotEmpty);
 
     if (billEntries.isEmpty) {
-      if (onAddEntry == null && !hasAttachedBill && !showNoItemsWarning) {
+      if (onAddEntry == null &&
+          onAddEntryWithAssignees == null &&
+          !hasAttachedBill &&
+          !showNoItemsWarning) {
         return const SizedBox.shrink();
       }
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (hasAttachedBill) ...[
-              _buildAttachedBillCard(context),
-              const SizedBox(height: 8),
+      final theme = Theme.of(context);
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.receipt_long_outlined,
+                    size: 20,
+                    color: AppSemanticColors.positive(context),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Itemize or Scan Receipt',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (onScanReceipt != null)
+                    TextButton.icon(
+                      onPressed: onScanReceipt,
+                      icon: const Icon(Icons.document_scanner_outlined,
+                          size: 18),
+                      label: const Text('Scan'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                    ),
+                ],
+              ),
+              if (hasAttachedBill) ...[
+                const SizedBox(height: 10),
+                _buildAttachedBillCard(context),
+              ],
+              if (showNoItemsWarning) ...[
+                const SizedBox(height: 10),
+                _buildNoItemsWarningCard(context),
+              ],
+              if (onAddEntry != null || onAddEntryWithAssignees != null) ...[
+                const SizedBox(height: 12),
+                InlineAddEntryRow(
+                  key: inlineRowKey,
+                  onAdd: onAddEntry ?? (d, a, t) {},
+                  onAddWithAssignees: onAddEntryWithAssignees,
+                  availableAssignees: availableAssignees,
+                ),
+              ],
             ],
-            if (showNoItemsWarning) ...[
-              _buildNoItemsWarningCard(context),
-              const SizedBox(height: 8),
-            ],
-            if (onAddEntry != null) InlineAddEntryRow(onAdd: onAddEntry!),
-          ],
+          ),
         ),
       );
     }
 
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final currencyProvider = Provider.of<CurrencyProvider>(context);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (hasAttachedBill) ...[
-          _buildAttachedBillCard(context),
-          const SizedBox(height: 12),
-        ],
-        if (showNoItemsWarning) ...[
-          _buildNoItemsWarningCard(context),
-          const SizedBox(height: 12),
-        ],
-        // Section Title with Item Count
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (hasAttachedBill) ...[
+              _buildAttachedBillCard(context),
+              const SizedBox(height: 12),
+            ],
+            if (showNoItemsWarning) ...[
+              _buildNoItemsWarningCard(context),
+              const SizedBox(height: 12),
+            ],
+            // Section Title with Item Count & quick actions
             Row(
               children: [
+                Icon(
+                  Icons.receipt_long_outlined,
+                  size: 20,
+                  color: AppSemanticColors.positive(context),
+                ),
+                const SizedBox(width: 8),
                 Text(
                   'Receipt Items',
-                  style: Theme.of(context).textTheme.titleLarge,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primaryContainer,
+                    color: colorScheme.primaryContainer,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
@@ -119,161 +183,260 @@ class ReceiptScannerSection extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.onPrimaryContainer,
+                      color: colorScheme.onPrimaryContainer,
                     ),
+                  ),
+                ),
+                const Spacer(),
+                if (onBatchAssign != null)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.people_outline, size: 15),
+                    label: const Text('Batch Assign',
+                        style: TextStyle(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                    ),
+                    onPressed: onBatchAssign,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Bill items list inside an outlined container
+            Container(
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: theme.dividerColor),
+              ),
+              child: ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: billEntries.length,
+                separatorBuilder: (_, __) =>
+                    Divider(height: 1, color: theme.dividerColor),
+                itemBuilder: (context, index) {
+                  final item = billEntries[index];
+                  return _buildItemRow(
+                    context,
+                    item: item,
+                    index: index,
+                    currencyProvider: currencyProvider,
+                  );
+                },
+              ),
+            ),
+
+            if (onAddEntry != null || onAddEntryWithAssignees != null) ...[
+              const SizedBox(height: 12),
+              InlineAddEntryRow(
+                key: inlineRowKey,
+                onAdd: onAddEntry ?? (d, a, t) {},
+                onAddWithAssignees: onAddEntryWithAssignees,
+                availableAssignees: availableAssignees,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildItemRow(
+    BuildContext context, {
+    required BillEntry item,
+    required int index,
+    required CurrencyProvider currencyProvider,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return InkWell(
+      onTap: () => _handleEditTap(context, item, index),
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                if (item.type == BillEntryType.discount)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: AppSemanticColors.positive(context)
+                          .withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Discount',
+                      style: TextStyle(
+                        color: AppSemanticColors.positive(context),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  )
+                else if (item.type == BillEntryType.tax)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: colorScheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Tax/Fee',
+                      style: TextStyle(
+                        color: colorScheme.onSecondaryContainer,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: Text(
+                    item.description,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${item.type == BillEntryType.discount ? "-" : ""}${currencyProvider.format(item.amount)}',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: item.type == BillEntryType.discount
+                        ? AppSemanticColors.positive(context)
+                        : null,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ],
             ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (item.assignedTo.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: colorScheme.errorContainer
+                                .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Unassigned',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: colorScheme.onErrorContainer,
+                            ),
+                          ),
+                        )
+                      else
+                        for (final name in item.assignedTo)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              name,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+                if (onAssignAllToItem != null)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: () => onAssignAllToItem!(index),
+                    child: const Text('All', style: TextStyle(fontSize: 12)),
+                  ),
+                IconButton(
+                  icon: Icon(
+                    Icons.edit_outlined,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Assign people',
+                  onPressed: () => _handleEditTap(context, item, index),
+                ),
+                if (onDeleteItem != null)
+                  IconButton(
+                    icon: Icon(
+                      Icons.delete_outline,
+                      size: 18,
+                      color: AppSemanticColors.negative(context),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Remove',
+                    onPressed: () => onDeleteItem!(index),
+                  ),
+              ],
+            ),
           ],
         ),
-        const SizedBox(height: 10),
+      ),
+    );
+  }
 
-        if (onBatchAssign != null) ...[
-          OutlinedButton.icon(
-            icon: const Icon(Icons.people_outline, size: 16),
-            label: const Text('Batch Assign'),
-            style: OutlinedButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            ),
-            onPressed: onBatchAssign,
-          ),
-          const SizedBox(height: 12),
-        ],
+  void _handleEditTap(BuildContext context, BillEntry item, int index) {
+    if (onUpdateItem == null) {
+      onEditItem(item, index);
+      return;
+    }
 
-        // Bill items list
-        ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: billEntries.length,
-          itemBuilder: (context, index) {
-            final item = billEntries[index];
+    final names = availableAssignees.isNotEmpty
+        ? availableAssignees
+        : <String>{'You', ...item.assignedTo}.toList();
 
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8.0),
-              child: Padding(
-                padding: const EdgeInsets.all(12.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        if (item.type == BillEntryType.discount)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            margin: const EdgeInsets.only(right: 6),
-                            decoration: BoxDecoration(
-                              color: AppSemanticColors.positive(context)
-                                  .withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text('Discount',
-                                style: TextStyle(
-                                    color: AppSemanticColors.positive(context),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold)),
-                          )
-                        else if (item.type == BillEntryType.tax)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            margin: const EdgeInsets.only(right: 6),
-                            decoration: BoxDecoration(
-                              color: Colors.blue.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: const Text('Tax/Fee',
-                                style: TextStyle(
-                                    color: Colors.blue,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold)),
-                          ),
-                        Expanded(
-                          child: Text(
-                            item.description,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ),
-                        Text(
-                          '${item.type == BillEntryType.discount ? "-" : ""}${currencyProvider.format(item.amount)}',
-                          style:
-                              Theme.of(context).textTheme.titleMedium?.copyWith(
-                                    color: item.type == BillEntryType.discount
-                                        ? AppSemanticColors.positive(context)
-                                        : null,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        const Text('Assigned: ',
-                            style: TextStyle(fontSize: 13, color: Colors.grey)),
-                        Expanded(
-                          child: Wrap(
-                            spacing: 4,
-                            runSpacing: 4,
-                            children: [
-                              if (item.assignedTo.isEmpty)
-                                const Chip(
-                                    label: Text('No one'),
-                                    visualDensity: VisualDensity.compact),
-                              ...item.assignedTo.map((name) => Chip(
-                                    label: Text(name),
-                                    visualDensity: VisualDensity.compact,
-                                    materialTapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                  )),
-                            ],
-                          ),
-                        ),
-                        if (onAssignAllToItem != null)
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                            ),
-                            onPressed: () => onAssignAllToItem!(index),
-                            child: const Text('All'),
-                          ),
-                        IconButton(
-                          icon: const Icon(Icons.edit_outlined, size: 20),
-                          tooltip: 'Assign people',
-                          onPressed: () => onEditItem(item, index),
-                        ),
-                        if (onDeleteItem != null)
-                          IconButton(
-                            icon: const Icon(Icons.delete_outline,
-                                size: 20, color: Colors.redAccent),
-                            tooltip: 'Remove',
-                            onPressed: () => onDeleteItem!(index),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-
-        if (onAddEntry != null) InlineAddEntryRow(onAdd: onAddEntry!),
-
-        const SizedBox(height: 20),
-      ],
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => EditBillEntrySheet(
+        entry: item,
+        allNames: names,
+        onSave: (updated) => onUpdateItem!(index, updated),
+      ),
     );
   }
 
   Widget _buildAttachedBillCard(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    return Card(
-      color: colorScheme.primaryContainer.withValues(alpha: 0.35),
+    return Container(
+      decoration: BoxDecoration(
+        color: colorScheme.primaryContainer.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.25),
+        ),
+      ),
       child: ListTile(
         leading: ClipRRect(
           borderRadius: BorderRadius.circular(8),
@@ -372,6 +535,210 @@ class ReceiptScannerSection extends StatelessWidget {
   }
 }
 
+class EditBillEntrySheet extends StatefulWidget {
+  final BillEntry entry;
+  final List<String> allNames;
+  final ValueChanged<BillEntry> onSave;
+
+  const EditBillEntrySheet({
+    super.key,
+    required this.entry,
+    required this.allNames,
+    required this.onSave,
+  });
+
+  @override
+  State<EditBillEntrySheet> createState() => _EditBillEntrySheetState();
+}
+
+class _EditBillEntrySheetState extends State<EditBillEntrySheet> {
+  late final TextEditingController _descController;
+  late final TextEditingController _amountController;
+  final _amountFocus = FocusNode();
+  late BillEntryType _type;
+  late List<String> _selectedNames;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _descController = TextEditingController(text: widget.entry.description);
+    _amountController =
+        TextEditingController(text: widget.entry.amount.toStringAsFixed(2));
+    _type = widget.entry.type;
+    _selectedNames = List<String>.from(widget.entry.assignedTo);
+    _amountFocus.addListener(() {
+      if (!_amountFocus.hasFocus) {
+        AmountCalculator.resolveController(_amountController);
+      }
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _descController.dispose();
+    _amountController.dispose();
+    _amountFocus.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final amount = AmountCalculator.evaluate(_amountController.text);
+    if (amount == null || amount <= 0) {
+      setState(() => _error = 'Enter an amount greater than 0');
+      return;
+    }
+    final desc = _descController.text.trim();
+    widget.onSave(BillEntry(
+      description: desc.isEmpty ? widget.entry.description : desc,
+      amount: amount,
+      assignedTo: _selectedNames,
+      type: _type,
+    ));
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    String? currencySymbol;
+    try {
+      currencySymbol =
+          Provider.of<CurrencyProvider>(context, listen: false).currencySymbol;
+    } catch (_) {}
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Edit Item',
+                style: theme.textTheme.titleLarge,
+              ),
+              const SizedBox(height: 14),
+              SegmentedButton<BillEntryType>(
+                segments: const [
+                  ButtonSegment(value: BillEntryType.item, label: Text('Item')),
+                  ButtonSegment(
+                      value: BillEntryType.tax, label: Text('Tax/Fee')),
+                  ButtonSegment(
+                      value: BillEntryType.discount, label: Text('Discount')),
+                ],
+                selected: {_type},
+                showSelectedIcon: false,
+                onSelectionChanged: (s) => setState(() => _type = s.first),
+                style: SegmentedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _descController,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Item name',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFieldTapRegion(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _amountController,
+                      focusNode: _amountFocus,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [AmountCalculator.inputFormatter],
+                      decoration: InputDecoration(
+                        labelText: 'Amount',
+                        prefixText:
+                            _type == BillEntryType.discount ? '- ' : null,
+                        errorText: _error,
+                        isDense: true,
+                      ),
+                      onChanged: (_) {
+                        if (_error != null) setState(() => _error = null);
+                      },
+                    ),
+                    if (_amountFocus.hasFocus)
+                      AmountCalculatorBar(
+                        controller: _amountController,
+                        focusNode: _amountFocus,
+                        currencySymbol: currencySymbol,
+                        onChanged: () => setState(() {}),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Shared by', style: theme.textTheme.titleSmall),
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        if (_selectedNames.length == widget.allNames.length) {
+                          _selectedNames.clear();
+                        } else {
+                          _selectedNames = List<String>.from(widget.allNames);
+                        }
+                      });
+                    },
+                    child: Text(
+                      _selectedNames.length == widget.allNames.length
+                          ? 'Clear all'
+                          : 'Select all',
+                    ),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final name in widget.allNames)
+                    FilterChip(
+                      label: Text(name),
+                      selected: _selectedNames.contains(name),
+                      onSelected: (selected) {
+                        setState(() {
+                          if (selected) {
+                            if (!_selectedNames.contains(name)) {
+                              _selectedNames.add(name);
+                            }
+                          } else {
+                            _selectedNames.remove(name);
+                          }
+                        });
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              ElevatedButton(
+                onPressed: _save,
+                child: const Text('Save item'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class AssignItemDialog extends StatefulWidget {
   final String itemDescription;
   final List<String> allNames;
@@ -434,7 +801,7 @@ class _AssignItemDialogState extends State<AssignItemDialog> {
             FocusManager.instance.primaryFocus?.unfocus();
             Navigator.pop(context);
           },
-          child: const Text('CANCEL'),
+          child: const Text('Cancel'),
         ),
         ElevatedButton(
           onPressed: () {
@@ -442,40 +809,74 @@ class _AssignItemDialogState extends State<AssignItemDialog> {
             widget.onSave(selectedNames);
             Navigator.pop(context);
           },
-          child: const Text('SAVE'),
+          child: const Text('Save'),
         ),
       ],
     );
   }
 }
 
-/// The last line of the items list: a "+" button and two blank fields
-/// (name, amount). Focusing either field reveals the type choice
-/// (Item by default, Tax/Fee, Discount). Tapping "+" or pressing done on the
-/// amount adds the row and clears the line for the next one.
+/// Inline insert row for itemized entries: type selector, name, amount (with
+/// expression calculator), optional quick assignee chips, and explicit Add CTA.
 class InlineAddEntryRow extends StatefulWidget {
   final void Function(String description, double amount, BillEntryType type)
       onAdd;
+  final void Function(String description, double amount, BillEntryType type,
+      List<String> assignedTo)? onAddWithAssignees;
+  final List<String> availableAssignees;
 
-  const InlineAddEntryRow({super.key, required this.onAdd});
+  const InlineAddEntryRow({
+    super.key,
+    required this.onAdd,
+    this.onAddWithAssignees,
+    this.availableAssignees = const [],
+  });
 
   @override
-  State<InlineAddEntryRow> createState() => _InlineAddEntryRowState();
+  State<InlineAddEntryRow> createState() => InlineAddEntryRowState();
 }
 
-class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
+class InlineAddEntryRowState extends State<InlineAddEntryRow> {
   final _nameController = TextEditingController();
   final _amountController = TextEditingController();
   final _nameFocus = FocusNode();
   final _amountFocus = FocusNode();
   BillEntryType _type = BillEntryType.item;
   String? _error;
+  List<String>? _customAssignees;
 
-  bool get _expanded =>
-      _nameFocus.hasFocus ||
-      _amountFocus.hasFocus ||
-      _nameController.text.isNotEmpty ||
-      _amountController.text.isNotEmpty;
+  bool get hasPendingInput =>
+      _nameController.text.trim().isNotEmpty ||
+      _amountController.text.trim().isNotEmpty;
+
+  /// Commits any valid pending entry when the parent saves the expense.
+  /// Returns true if an entry was committed, false if nothing valid was pending.
+  bool tryCommitPending() {
+    final amount = AmountCalculator.evaluate(_amountController.text);
+    if (amount == null || amount <= 0) return false;
+    final name = _nameController.text.trim().isEmpty
+        ? _defaultName(_type)
+        : _nameController.text.trim();
+    final assignees = _effectiveAssignees;
+    if (widget.onAddWithAssignees != null && assignees != null) {
+      widget.onAddWithAssignees!(name, amount, _type, assignees);
+    } else {
+      widget.onAdd(name, amount, _type);
+    }
+    _clearFields();
+    return true;
+  }
+
+  List<String>? get _effectiveAssignees {
+    if (widget.availableAssignees.isEmpty) return null;
+    if (_customAssignees == null) {
+      return List<String>.from(widget.availableAssignees);
+    }
+    final valid = _customAssignees!
+        .where((n) => widget.availableAssignees.contains(n))
+        .toList();
+    return valid;
+  }
 
   @override
   void initState() {
@@ -493,6 +894,16 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
 
   void _refresh() {
     if (mounted) setState(() {});
+  }
+
+  void _clearFields() {
+    setState(() {
+      _nameController.clear();
+      _amountController.clear();
+      _type = BillEntryType.item;
+      _customAssignees = null;
+      _error = null;
+    });
   }
 
   @override
@@ -527,20 +938,20 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
     final name = _nameController.text.trim().isEmpty
         ? _defaultName(_type)
         : _nameController.text.trim();
-    widget.onAdd(name, amount, _type);
-    setState(() {
-      _nameController.clear();
-      _amountController.clear();
-      _type = BillEntryType.item;
-      _error = null;
-    });
-    // Ready for the next row straight away.
+    final assignees = _effectiveAssignees;
+    if (widget.onAddWithAssignees != null && assignees != null) {
+      widget.onAddWithAssignees!(name, amount, _type, assignees);
+    } else {
+      widget.onAdd(name, amount, _type);
+    }
+    _clearFields();
     _nameFocus.requestFocus();
   }
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final isDiscount = _type == BillEntryType.discount;
     String? currencySymbol;
     try {
@@ -548,105 +959,166 @@ class _InlineAddEntryRowState extends State<InlineAddEntryRow> {
           Provider.of<CurrencyProvider>(context, listen: false).currencySymbol;
     } catch (_) {}
 
-    // One tap region for the whole line, so tapping a type chip or
-    // calculator operator doesn't count as tapping outside the text field.
+    final assignees = _effectiveAssignees;
+
     return TextFieldTapRegion(
-      child: Card(
-        margin: const EdgeInsets.only(bottom: 8.0),
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  IconButton(
-                    icon: Icon(Icons.add_circle, color: colorScheme.primary),
-                    tooltip: 'Add',
-                    onPressed: _submit,
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: (_nameFocus.hasFocus || _amountFocus.hasFocus)
+                ? colorScheme.primary
+                : theme.dividerColor,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Always-visible compact type chips — no sudden height jump
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final t in BillEntryType.values)
+                  ChoiceChip(
+                    label: Text(
+                      _defaultName(t),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    showCheckmark: false,
+                    selected: _type == t,
+                    onSelected: (_) => setState(() => _type = t),
                   ),
-                  Expanded(
-                    child: TextField(
-                      controller: _nameController,
-                      focusNode: _nameFocus,
-                      textCapitalization: TextCapitalization.sentences,
-                      textInputAction: TextInputAction.next,
-                      onChanged: (_) => _refresh(),
-                      onSubmitted: (_) => _amountFocus.requestFocus(),
-                      decoration: InputDecoration(
-                        hintText: 'Add ${_defaultName(_type).toLowerCase()}',
-                        border: InputBorder.none,
-                        isDense: true,
-                      ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _nameController,
+                    focusNode: _nameFocus,
+                    textCapitalization: TextCapitalization.sentences,
+                    textInputAction: TextInputAction.next,
+                    onChanged: (_) => _refresh(),
+                    onSubmitted: (_) => _amountFocus.requestFocus(),
+                    decoration: InputDecoration(
+                      hintText: 'Add ${_defaultName(_type).toLowerCase()}',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 10),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 112,
-                    child: TextField(
-                      controller: _amountController,
-                      focusNode: _amountFocus,
-                      textAlign: TextAlign.end,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: [
-                        AmountCalculator.inputFormatter,
-                      ],
-                      textInputAction: TextInputAction.done,
-                      onChanged: (_) {
-                        if (_error != null) _error = null;
-                        _refresh();
-                      },
-                      onSubmitted: (_) => _submit(),
-                      decoration: InputDecoration(
-                        hintText: '0.00',
-                        prefixText: isDiscount ? '- ' : null,
-                        border: InputBorder.none,
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (_amountFocus.hasFocus)
-                Padding(
-                  padding: const EdgeInsets.only(left: 12, bottom: 6),
-                  child: AmountCalculatorBar(
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 104,
+                  child: TextField(
                     controller: _amountController,
                     focusNode: _amountFocus,
-                    currencySymbol: currencySymbol,
-                    onChanged: () {
+                    textAlign: TextAlign.end,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [
+                      AmountCalculator.inputFormatter,
+                    ],
+                    textInputAction: TextInputAction.done,
+                    onChanged: (_) {
                       if (_error != null) _error = null;
                       _refresh();
                     },
+                    onSubmitted: (_) => _submit(),
+                    decoration: InputDecoration(
+                      hintText: '0.00',
+                      prefixText: isDiscount ? '- ' : null,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 10),
+                    ),
                   ),
                 ),
-              if (_expanded)
-                Padding(
-                  padding: const EdgeInsets.only(left: 12, bottom: 6),
-                  child: Wrap(
-                    spacing: 6,
-                    children: [
-                      for (final t in BillEntryType.values)
-                        ChoiceChip(
-                          label: Text(_defaultName(t),
-                              style: const TextStyle(fontSize: 12)),
+                const SizedBox(width: 6),
+                IconButton.filledTonal(
+                  icon: Icon(Icons.add, color: colorScheme.onPrimaryContainer),
+                  style: IconButton.styleFrom(
+                    backgroundColor: colorScheme.primaryContainer,
+                  ),
+                  tooltip: 'Add',
+                  onPressed: _submit,
+                ),
+              ],
+            ),
+            if (_amountFocus.hasFocus)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: AmountCalculatorBar(
+                  controller: _amountController,
+                  focusNode: _amountFocus,
+                  currencySymbol: currencySymbol,
+                  onChanged: () {
+                    if (_error != null) _error = null;
+                    _refresh();
+                  },
+                ),
+              ),
+            if (widget.availableAssignees.isNotEmpty &&
+                (_nameFocus.hasFocus ||
+                    _amountFocus.hasFocus ||
+                    hasPendingInput)) ...[
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Text(
+                      'For: ',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    for (final name in widget.availableAssignees)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: FilterChip(
+                          label:
+                              Text(name, style: const TextStyle(fontSize: 11)),
                           visualDensity: VisualDensity.compact,
-                          selected: _type == t,
-                          onSelected: (_) => setState(() => _type = t),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          showCheckmark: false,
+                          selected: assignees?.contains(name) ?? true,
+                          onSelected: (selected) {
+                            setState(() {
+                              final current = List<String>.from(
+                                _customAssignees ?? widget.availableAssignees,
+                              );
+                              if (selected) {
+                                if (!current.contains(name)) current.add(name);
+                              } else {
+                                current.remove(name);
+                              }
+                              _customAssignees = current;
+                            });
+                          },
                         ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 12, bottom: 6),
-                  child: Text(_error!,
-                      style: TextStyle(color: colorScheme.error, fontSize: 12)),
-                ),
+              ),
             ],
-          ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: colorScheme.error, fontSize: 12),
+                ),
+              ),
+          ],
         ),
       ),
     );

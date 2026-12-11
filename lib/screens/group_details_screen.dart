@@ -3,11 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../database/expense.dart';
+import '../database/group_event.dart';
 import '../providers/currency_provider.dart';
+import '../providers/event_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../services/debt_simplification_service.dart';
+import '../widgets/create_event_sheet.dart';
 import '../widgets/debt_graph_view.dart';
 import '../widgets/paid_breakdown_pie_card.dart';
 import '../widgets/loading_spinner.dart';
@@ -17,6 +20,7 @@ import '../database/notifications.dart' as app_notif;
 import '../services/expense_write_service.dart';
 import 'package:uuid/uuid.dart';
 import 'add_expense_screen.dart';
+import 'event_details_screen.dart';
 import 'expense_details_screen.dart';
 import 'friend_details_screen.dart';
 import '../services/friendly_error.dart';
@@ -48,6 +52,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
   final Set<String> _selectedDebtMemberIds = {};
   bool _selectionMode = false;
   final Set<int> _selectedExpenseIds = {};
+  int? _selectedEventFilter; // null = All, -1 = No event, >0 = eventId
+  late final EventProvider _eventProvider;
   late TabController _tabController;
   int _lastTabIndex = 0;
   String? _currentUserId;
@@ -59,6 +65,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
     _tabController = TabController(length: 3, vsync: this);
     final groupProvider = Provider.of<GroupProvider>(context, listen: false);
     _currentUserId = groupProvider.currentUserId;
+    _eventProvider = Provider.of<EventProvider>(context, listen: false)
+      ..watchGroup(widget.groupId);
     _loadAll();
 
     // Only rebuild when the active tab index actually changes (avoids 60fps
@@ -72,6 +80,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
 
   @override
   void dispose() {
+    _eventProvider.unwatchGroup(widget.groupId);
     _tabController.dispose();
     super.dispose();
   }
@@ -93,7 +102,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
     }
     try {
       final groupProvider = Provider.of<GroupProvider>(context, listen: false);
-      final details = await groupProvider.fetchGroupDetails(widget.groupId);
+      final eventProvider = Provider.of<EventProvider>(context, listen: false);
+      final results = await Future.wait([
+        groupProvider.fetchGroupDetails(widget.groupId),
+        eventProvider.fetchEventsForGroup(widget.groupId, force: true),
+      ]);
+      final details = results[0] as Map<String, dynamic>;
 
       if (!mounted) return;
       setState(() {
@@ -151,12 +165,23 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
   }
 
   void _navigateToAddExpense() {
+    // With an event filter on, the new expense goes into that event.
+    final filterId = _selectedEventFilter;
+    final filteredEvent = (filterId != null && filterId > 0)
+        ? _eventProvider
+            .eventsForGroup(widget.groupId)
+            .where((e) => e.id == filterId && !e.isArchived)
+            .firstOrNull
+        : null;
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => AddExpenseScreen(
           groupId: widget.groupId,
           groupName: _groupName ?? 'Group',
+          eventId: filteredEvent?.id,
+          eventName: filteredEvent?.displayLabel,
+          eventCurrency: filteredEvent?.currency,
         ),
       ),
     ).then((_) => _loadAll());
@@ -787,16 +812,388 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
     return DateFormat('MMM d, yyyy').format(date);
   }
 
-  Widget _buildGroupedGroupExpensesList(
+  Future<void> _openCreateEventSheet() async {
+    final res = await CreateEventSheet.show(
+      context,
+      groupId: widget.groupId,
+      groupMembers: _members,
+    );
+    if (res != null && mounted) {
+      await _loadAll();
+    }
+  }
+
+  void _openEventDetails(GroupEvent event) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EventDetailsScreen(
+          eventId: event.id,
+          groupId: widget.groupId,
+          groupName: _groupName,
+        ),
+      ),
+    ).then((_) => _loadAll());
+  }
+
+  void _showAllEventsSheet(
+    List<GroupEvent> events,
+    CurrencyProvider currencyProvider,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('All Events', style: Theme.of(ctx).textTheme.titleLarge),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _openCreateEventSheet();
+                    },
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('New event'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: events.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                  itemBuilder: (_, idx) {
+                    final ev = events[idx];
+                    final primary = ev.primaryTotal(currencyProvider.currencyCode);
+                    final totalText = primary != null
+                        ? currencyProvider.formatIn(primary.value, primary.key)
+                        : currencyProvider.formatIn(0, ev.currency ?? currencyProvider.currencyCode);
+                    return Card(
+                      margin: EdgeInsets.zero,
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          child: Text(
+                            ev.emoji?.isNotEmpty == true ? ev.emoji! : '📅',
+                          ),
+                        ),
+                        title: Text(ev.name),
+                        subtitle: Text(
+                          '${ev.members.length} people · $totalText · ${ev.isLive ? 'Live' : (ev.isArchived ? 'Archived' : (ev.isEnded ? 'Ended' : 'Active'))}',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _openEventDetails(ev);
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEventsStripAndFilters(
     BuildContext context,
+    List<GroupEvent> allEvents,
     CurrencyProvider currencyProvider,
   ) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final List<Widget> children = [];
+    final visibleEvents = allEvents.where((e) => !e.isArchived).toList();
+    final hasArchived = allEvents.any((e) => e.isArchived);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Events',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (hasArchived || visibleEvents.length > 2)
+                TextButton(
+                  onPressed: () =>
+                      _showAllEventsSheet(allEvents, currencyProvider),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: Text(hasArchived ? 'See all (${allEvents.length})' : 'See all'),
+                ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 92,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [
+              for (final ev in visibleEvents)
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: Opacity(
+                    opacity: ev.isEnded ? 0.65 : 1.0,
+                    child: InkWell(
+                      onTap: () => _openEventDetails(ev),
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        width: 176,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: colorScheme.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: ev.isLive
+                                ? AppSemanticColors.positive(context)
+                                    .withValues(alpha: 0.6)
+                                : theme.dividerColor,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    ev.displayLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (ev.isLive)
+                                  Container(
+                                    margin: const EdgeInsets.only(left: 4),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: AppSemanticColors.positive(context)
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      'Live',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color:
+                                            AppSemanticColors.positive(context),
+                                      ),
+                                    ),
+                                  )
+                                else if (ev.isEnded)
+                                  Container(
+                                    margin: const EdgeInsets.only(left: 4),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: colorScheme.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      'Ended',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            Text(
+                              '${ev.members.length} ${ev.members.length == 1 ? 'person' : 'people'}',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                            Builder(builder: (context) {
+                              final primary = ev.primaryTotal(
+                                  currencyProvider.currencyCode);
+                              final totalText = primary != null
+                                  ? currencyProvider.formatIn(
+                                      primary.value, primary.key)
+                                  : currencyProvider.formatIn(
+                                      0,
+                                      ev.currency ??
+                                          currencyProvider.currencyCode);
+                              return Text(
+                                totalText,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              InkWell(
+                onTap: _openCreateEventSheet,
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  width: 120,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.add_circle_outline,
+                          color: AppSemanticColors.positive(context)),
+                      const SizedBox(height: 6),
+                      Text(
+                        '+ New event',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: AppSemanticColors.positive(context),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (visibleEvents.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: FilterChip(
+                    label: const Text('All'),
+                    selected: _selectedEventFilter == null,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) =>
+                        setState(() => _selectedEventFilter = null),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: FilterChip(
+                    label: const Text('No event'),
+                    selected: _selectedEventFilter == -1,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() =>
+                        _selectedEventFilter =
+                            _selectedEventFilter == -1 ? null : -1),
+                  ),
+                ),
+                for (final ev in visibleEvents)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: Text(ev.displayLabel),
+                      selected: _selectedEventFilter == ev.id,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() =>
+                          _selectedEventFilter =
+                              _selectedEventFilter == ev.id ? null : ev.id),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildGroupedGroupExpensesList(
+    BuildContext context,
+    CurrencyProvider currencyProvider,
+    List<GroupEvent> allEvents,
+  ) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final eventById = {for (final e in allEvents) e.id: e};
+
+    final filteredActivities = _activities.where((a) {
+      final exp = a['expense'] as Expense?;
+      final eid = exp?.eventId;
+      if (_selectedEventFilter == null) return true;
+      if (_selectedEventFilter == -1) return eid == null;
+      return eid == _selectedEventFilter;
+    }).toList();
+
+    final List<Widget> children = [
+      _buildEventsStripAndFilters(context, allEvents, currencyProvider),
+    ];
+
+    if (filteredActivities.isEmpty) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
+          child: Center(
+            child: Column(
+              children: [
+                Icon(Icons.receipt_long, size: 52, color: colorScheme.outline),
+                const SizedBox(height: 12),
+                Text(
+                  _activities.isEmpty
+                      ? 'No expenses yet'
+                      : 'No expenses in this filter',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  onPressed: _navigateToAddExpense,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add an expense'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.only(bottom: 96),
+        children: children,
+      );
+    }
+
     String? currentHeader;
 
-    for (final a in _activities) {
+    for (final a in filteredActivities) {
       final ts = (a['when'] as DateTime).toLocal();
       final header = _formatDateHeader(ts);
       if (header != currentHeader) {
@@ -817,6 +1214,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
 
       final expense = a['expense'] as Expense?;
       final isSettlement = expense?.isSettlement ?? false;
+      final ev = expense?.eventId != null ? eventById[expense!.eventId!] : null;
       final rawAmt = a['amount'];
       final amount = rawAmt is num
           ? rawAmt.toDouble()
@@ -914,12 +1312,37 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
               children: [
                 Text(a['desc']),
                 const SizedBox(height: 2),
-                Text(
-                  DateFormat('h:mm a').format(ts),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      DateFormat('h:mm a').format(ts),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (ev != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: colorScheme.secondaryContainer
+                              .withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          ev.displayLabel,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: colorScheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -931,7 +1354,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: 96),
       children: children,
     );
   }
@@ -1462,47 +1885,17 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                 // 2. Expenses Tab
                 RefreshIndicator(
                   onRefresh: _loadAll,
-                  child: _activities.isEmpty
-                      ? ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          children: [
-                            const SizedBox(height: 80),
-                            Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.receipt_long,
-                                    size: 64,
-                                    color: colorScheme.outline,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    'No expenses yet',
-                                    style:
-                                        theme.textTheme.titleMedium?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  ElevatedButton.icon(
-                                    onPressed: _navigateToAddExpense,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: primaryColor,
-                                      foregroundColor: onPrimaryColor,
-                                    ),
-                                    icon: const Icon(Icons.add),
-                                    label: const Text('Add an expense'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        )
-                      : _buildGroupedGroupExpensesList(
-                          context,
-                          currencyProvider,
-                        ),
+                  child: Consumer<EventProvider>(
+                    builder: (context, eventProvider, _) {
+                      final allEvents =
+                          eventProvider.eventsForGroup(widget.groupId);
+                      return _buildGroupedGroupExpensesList(
+                        context,
+                        currencyProvider,
+                        allEvents,
+                      );
+                    },
+                  ),
                 ),
 
                 // 3. Debts & Graph Tab

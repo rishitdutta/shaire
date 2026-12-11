@@ -18,6 +18,7 @@ import '../widgets/update_dialog.dart';
 import 'edit_profile_screen.dart';
 import 'edit_payment_info_screen.dart';
 import 'logs_screen.dart';
+import 'widget_settings_screen.dart';
 import '../services/friendly_error.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -582,6 +583,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Card(
             child: Column(
               children: [
+                ListTile(
+                  leading: const Icon(Icons.widgets_outlined),
+                  title: const Text('Home Screen Widgets'),
+                  subtitle: const Text(
+                      'Select friends for Quick Expense home widgets'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const WidgetSettingsScreen(),
+                      ),
+                    );
+                  },
+                ),
                 ListTile(
                   leading: const Icon(Icons.system_update_outlined),
                   title: const Text('Check for Updates'),

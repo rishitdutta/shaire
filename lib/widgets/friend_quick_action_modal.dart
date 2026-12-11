@@ -1,26 +1,32 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../models/expense_category.dart';
 import '../providers/currency_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../services/amount_calculator.dart';
+import '../services/friendly_error.dart';
 import '../services/quick_expense_service.dart';
 import '../services/quick_tags_service.dart';
 import '../theme/theme.dart';
 import 'amount_calculator_bar.dart';
 import 'edit_tags_dialog.dart';
-import '../services/friendly_error.dart';
 
 class FriendQuickActionModal extends StatefulWidget {
   final Map<String, dynamic> friend;
   final VoidCallback? onFriendDeleted;
   final VoidCallback? onExpenseAdded;
+  final String? initialDescription;
+  final bool initialSplitEqually;
 
   const FriendQuickActionModal({
     super.key,
     required this.friend,
     this.onFriendDeleted,
     this.onExpenseAdded,
+    this.initialDescription,
+    this.initialSplitEqually = false,
   });
 
   /// Displays the modal with a translucent black background barrier.
@@ -29,6 +35,8 @@ class FriendQuickActionModal extends StatefulWidget {
     required Map<String, dynamic> friend,
     VoidCallback? onFriendDeleted,
     VoidCallback? onExpenseAdded,
+    String? initialDescription,
+    bool initialSplitEqually = false,
   }) {
     CurrencyProvider? currencyProvider;
     try {
@@ -63,6 +71,8 @@ class FriendQuickActionModal extends StatefulWidget {
           friend: friend,
           onFriendDeleted: onFriendDeleted,
           onExpenseAdded: onExpenseAdded,
+          initialDescription: initialDescription,
+          initialSplitEqually: initialSplitEqually,
         ),
       ),
     );
@@ -78,6 +88,10 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
   final FocusNode _amountFocusNode = FocusNode();
 
   bool _paidByYou = true;
+  late bool _splitEqually;
+  ExpenseCategory _category = ExpenseCategory.other;
+  bool _categoryManual = false;
+  DateTime _selectedDate = DateTime.now();
   bool _isLoading = false;
   List<String> _tags = List<String>.from(QuickTagsService.defaultTags);
   late String _displayName;
@@ -85,10 +99,16 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
   @override
   void initState() {
     super.initState();
+    _splitEqually = widget.initialSplitEqually;
     _displayName = widget.friend['full_name'] ??
         widget.friend['username'] ??
         widget.friend['name'] ??
         'Friend';
+    if (widget.initialDescription != null &&
+        widget.initialDescription!.trim().isNotEmpty) {
+      _descriptionController.text = widget.initialDescription!.trim();
+      _category = _guessCategory(_descriptionController.text);
+    }
     _loadTags();
     _amountFocusNode.addListener(_onAmountFocusChanged);
 
@@ -134,11 +154,102 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
     return name.split(' ').first;
   }
 
+  ExpenseCategory _guessCategory(String text) {
+    final d = text.toLowerCase();
+    if (d.contains('food') ||
+        d.contains('coffee') ||
+        d.contains('tea') ||
+        d.contains('lunch') ||
+        d.contains('dinner') ||
+        d.contains('cafe') ||
+        d.contains('snack') ||
+        d.contains('🍔') ||
+        d.contains('☕')) {
+      return ExpenseCategory.food;
+    }
+    if (d.contains('cab') ||
+        d.contains('uber') ||
+        d.contains('ola') ||
+        d.contains('taxi') ||
+        d.contains('bus') ||
+        d.contains('train') ||
+        d.contains('fuel') ||
+        d.contains('🚕')) {
+      return ExpenseCategory.transportation;
+    }
+    if (d.contains('movie') ||
+        d.contains('ticket') ||
+        d.contains('game') ||
+        d.contains('🍿')) {
+      return ExpenseCategory.entertainment;
+    }
+    if (d.contains('shop') || d.contains('grocery') || d.contains('store')) {
+      return ExpenseCategory.shopping;
+    }
+    if (d.contains('bill') || d.contains('wifi') || d.contains('electric')) {
+      return ExpenseCategory.utilities;
+    }
+    if (d.contains('rent')) {
+      return ExpenseCategory.rent;
+    }
+    return ExpenseCategory.other;
+  }
+
   Future<void> _openEditTags() async {
     final updated = await EditTagsDialog.show(context, _tags);
     if (updated != null && mounted) {
       setState(() => _tags = updated);
     }
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedDate = picked);
+    }
+  }
+
+  Future<void> _pickCategory() async {
+    final picked = await showModalBottomSheet<ExpenseCategory>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final cat in ExpenseCategory.values)
+              ListTile(
+                title: Text(cat.label),
+                trailing: _category == cat
+                    ? Icon(Icons.check_circle,
+                        color: Theme.of(ctx).colorScheme.primary)
+                    : null,
+                onTap: () => Navigator.pop(ctx, cat),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _category = picked;
+        _categoryManual = true;
+      });
+    }
+  }
+
+  String _formatDateLabel(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(d.year, d.month, d.day);
+    if (target == today) return 'Today';
+    if (target == today.subtract(const Duration(days: 1))) return 'Yesterday';
+    return DateFormat('MMM d').format(d);
   }
 
   Future<void> _submitQuickExpense() async {
@@ -175,6 +286,9 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
           paidByYou: _paidByYou,
           currencyCode: currencyCode,
           currencySymbol: currencySymbol,
+          splitEqually: _splitEqually,
+          categoryId: _category.id,
+          date: _selectedDate,
         );
       } catch (backendError) {
         final errStr = backendError.toString();
@@ -189,7 +303,6 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
       }
 
       if (mounted) {
-        // Force-refresh feeds & balances while spinner is visible before closing
         try {
           await Future.wait([
             Provider.of<FriendProvider>(context, listen: false)
@@ -205,9 +318,10 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
         Navigator.pop(context); // Close modal
         widget.onExpenseAdded?.call();
 
+        final netEffect = _splitEqually ? amount / 2.0 : amount;
         final statusText = _paidByYou
-            ? '$_friendFirstName owes you $currencySymbol${amount.toStringAsFixed(2)}'
-            : 'You owe $_friendFirstName $currencySymbol${amount.toStringAsFixed(2)}';
+            ? '$_friendFirstName owes you $currencySymbol${netEffect.toStringAsFixed(2)}'
+            : 'You owe $_friendFirstName $currencySymbol${netEffect.toStringAsFixed(2)}';
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -243,6 +357,10 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
     } catch (_) {}
     final currencySymbol = currencyProvider?.currencySymbol ?? '₹';
 
+    final currentAmount =
+        AmountCalculator.evaluate(_amountController.text) ?? 0.0;
+    final netImpact = _splitEqually ? currentAmount / 2.0 : currentAmount;
+
     return Container(
       decoration: BoxDecoration(
         color: colorScheme.surface,
@@ -264,7 +382,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
               child: Container(
                 width: 38,
                 height: 4,
-                margin: const EdgeInsets.only(bottom: 20),
+                margin: const EdgeInsets.only(bottom: 16),
                 decoration: BoxDecoration(
                   color: colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
                   borderRadius: BorderRadius.circular(2),
@@ -299,6 +417,42 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                     selected: {_paidByYou},
                     onSelectionChanged: (set) {
                       setState(() => _paidByYou = set.first);
+                    },
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // Split Mode: Full amount vs Split 50/50
+            Row(
+              children: [
+                const Icon(Icons.call_split, size: 18),
+                const SizedBox(width: 8),
+                const Text(
+                  'Split:',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+                const SizedBox(width: 28),
+                Expanded(
+                  child: SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment<bool>(
+                        value: false,
+                        label: Text('Full'),
+                      ),
+                      ButtonSegment<bool>(
+                        value: true,
+                        label: Text('50 / 50'),
+                      ),
+                    ],
+                    selected: {_splitEqually},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (set) {
+                      setState(() => _splitEqually = set.first);
                     },
                     style: SegmentedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -357,6 +511,23 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                 ],
               ),
             ),
+            if (currentAmount > 0) ...[
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _paidByYou
+                      ? '$_friendFirstName will owe you $currencySymbol${netImpact.toStringAsFixed(2)}'
+                      : 'You will owe $_friendFirstName $currencySymbol${netImpact.toStringAsFixed(2)}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: _paidByYou
+                        ? AppSemanticColors.positive(context)
+                        : AppSemanticColors.negative(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
 
             // Description Box
@@ -378,9 +549,14 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                   borderSide: BorderSide(color: theme.dividerColor),
                 ),
               ),
+              onChanged: (val) {
+                if (!_categoryManual) {
+                  setState(() => _category = _guessCategory(val));
+                }
+              },
               onSubmitted: (_) => _submitQuickExpense(),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
 
             // Tags row + Edit button at the end
             SingleChildScrollView(
@@ -401,6 +577,9 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                         onSelected: (_) {
                           setState(() {
                             _descriptionController.text = tag;
+                            if (!_categoryManual) {
+                              _category = _guessCategory(tag);
+                            }
                           });
                         },
                       ),
@@ -417,7 +596,31 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                 ],
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 10),
+
+            // Compact Date & Category metadata pills
+            Row(
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.calendar_today_outlined, size: 14),
+                  label: Text(_formatDateLabel(_selectedDate),
+                      style: const TextStyle(fontSize: 12)),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onPressed: _pickDate,
+                ),
+                const SizedBox(width: 8),
+                ActionChip(
+                  avatar: const Icon(Icons.category_outlined, size: 14),
+                  label: Text(_category.label,
+                      style: const TextStyle(fontSize: 12)),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onPressed: _pickCategory,
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
 
             // Submit Button
             if (_isLoading)

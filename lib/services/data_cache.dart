@@ -39,6 +39,12 @@ class DataCache {
     }
   }
 
+  /// Records [key] as just synced, for data that arrived through another
+  /// key's fetch (one batch request filling several per-item keys).
+  void markFresh(String key) {
+    _lastSync[key] = DateTime.now();
+  }
+
   /// Runs [fetch] unless [key] is fresh (and `force` is not set).
   /// Returns `true` when the network was actually hit.
   Future<bool> fetch(

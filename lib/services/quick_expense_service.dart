@@ -1,12 +1,14 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../providers/currency_provider.dart';
-import 'expense_write_service.dart';
 import '../database/notifications.dart';
 import 'balance_service.dart';
 import 'custom_friend_identity.dart';
 import 'data_cache.dart';
+import 'expense_write_service.dart';
 import 'logger_service.dart';
+import 'money.dart';
+import 'split_calculator.dart';
 
 class QuickExpenseService {
   static final SupabaseClient _supabase = Supabase.instance.client;
@@ -25,10 +27,11 @@ class QuickExpenseService {
     return 'Your friend';
   }
 
-  /// Creates a quick direct-owe expense between current user and friend.
-  /// [paidByYou]:
-  ///   - true: You paid full amount => Friend owes you [amount]
-  ///   - false: Friend paid full amount => You owe friend [amount]
+  /// Creates a quick expense between current user and friend.
+  ///
+  /// [paidByYou]: true if you paid the full [amount], false if friend paid.
+  /// [splitEqually]: when false (default), the non-payer owes 100% of [amount];
+  /// when true, the expense is split 50/50 to the exact cent.
   static Future<bool> createQuickExpense({
     required dynamic friendId,
     required String friendName,
@@ -39,11 +42,14 @@ class QuickExpenseService {
     required bool paidByYou,
     required String currencyCode,
     required String currencySymbol,
+    bool splitEqually = false,
+    int categoryId = 7,
+    DateTime? date,
   }) async {
     final user = _supabase.auth.currentUser;
     if (user == null) throw Exception("User not authenticated");
 
-    final now = DateTime.now();
+    final effectiveDate = date ?? DateTime.now();
     final effectiveDesc =
         description.trim().isNotEmpty ? description.trim() : 'Expense';
 
@@ -56,19 +62,30 @@ class QuickExpenseService {
             ? linkedUserId
             : friendIdStr;
 
-    // Name-only friends use a placeholder profile when possible, otherwise
-    // the custom_friend_id column; either way the rows are stored online.
     final Map<String, dynamic> friendRef = isUnlinkedCustom
         ? await CustomFriendIdentity.participantRef(friendIdStr, friendName)
         : {'user_id': targetUserId};
 
+    final totalCents = Money.toCents(amount);
+    final double yourShare;
+    final double friendShare;
+    if (splitEqually) {
+      final shares =
+          SplitCalculator.equalShares(totalCents, const ['you', 'friend']);
+      yourShare = Money.fromCents(shares['you'] ?? 0);
+      friendShare = Money.fromCents(shares['friend'] ?? 0);
+    } else {
+      yourShare = paidByYou ? 0.0 : amount;
+      friendShare = paidByYou ? amount : 0.0;
+    }
+
     final expensePayload = {
       'description': effectiveDesc,
-      'total_amount': amount,
+      'total_amount': Money.fromCents(totalCents),
       'currency': currencyCode,
-      'date': now.toIso8601String(),
-      'split_type': 'exact',
-      'category_id': 7, // Other
+      'date': effectiveDate.toIso8601String(),
+      'split_type': splitEqually ? 'equal' : 'exact',
+      'category_id': categoryId,
     };
 
     // 2. Save the expense and both participant rows in one transaction.
@@ -77,12 +94,12 @@ class QuickExpenseService {
       participants: [
         {
           'user_id': user.id,
-          'share_amount': paidByYou ? 0.0 : amount,
+          'share_amount': yourShare,
           'paid_amount': paidByYou ? amount : 0.0,
         },
         {
           ...friendRef,
-          'share_amount': paidByYou ? amount : 0.0,
+          'share_amount': friendShare,
           'paid_amount': paidByYou ? 0.0 : amount,
         },
       ],
@@ -93,10 +110,17 @@ class QuickExpenseService {
     if (!isUnlinkedCustom) {
       try {
         final currentUserName = _getCurrentUserName();
-        final formattedAmt = CurrencyProvider.formatAmountIn(amount, currencyCode);
-        final notifContent = paidByYou
-            ? '$currentUserName paid $formattedAmt for "$effectiveDesc" (you owe $formattedAmt)'
-            : '$currentUserName recorded that you paid $formattedAmt for "$effectiveDesc"';
+        final formattedAmt =
+            CurrencyProvider.formatAmountIn(amount, currencyCode);
+        final formattedFriendShare =
+            CurrencyProvider.formatAmountIn(friendShare, currencyCode);
+        final notifContent = splitEqually
+            ? (paidByYou
+                ? '$currentUserName paid $formattedAmt for "$effectiveDesc" (split 50/50 — your share: $formattedFriendShare)'
+                : '$currentUserName recorded $formattedAmt paid by you for "$effectiveDesc" (split 50/50)')
+            : (paidByYou
+                ? '$currentUserName paid $formattedAmt for "$effectiveDesc" (you owe $formattedAmt)'
+                : '$currentUserName recorded that you paid $formattedAmt for "$effectiveDesc"');
 
         final notif = Notification(
           id: 0,
@@ -106,7 +130,7 @@ class QuickExpenseService {
           relatedEntityId: expenseId,
           relatedEntityType: 'expense',
           isRead: false,
-          createdAt: now,
+          createdAt: DateTime.now(),
         );
         await NotificationService().createNotification(notif);
       } catch (e) {
@@ -119,7 +143,7 @@ class QuickExpenseService {
     DataCache.instance.invalidate(BalanceService.cacheKey);
     DataCache.instance.invalidate('friends_and_requests');
     LoggerService.info(
-        'Quick expense $expenseId created with $friendName ($amount)');
+        'Quick expense $expenseId created with $friendName ($amount, splitEqually=$splitEqually)');
     return true;
   }
 }

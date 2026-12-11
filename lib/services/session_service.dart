@@ -9,6 +9,7 @@ import 'local_friend_data_upload.dart';
 import 'logger_service.dart';
 import 'offline_queue_service.dart';
 import 'realtime_service.dart';
+import 'widget_sync_service.dart';
 
 /// Owns what happens when the signed-in account changes.
 ///
@@ -86,6 +87,9 @@ class SessionService {
     LoggerService.info('Signed-in account changed; clearing local data.');
     DataCache.instance.reset();
     BalanceService.instance.reset();
+    if (next == null) {
+      unawaited(WidgetSyncService.instance.clearOnSignOut());
+    }
     if (previous != null) await clearUserScopedStorage();
 
     await RealtimeService.instance.stop();

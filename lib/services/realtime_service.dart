@@ -27,6 +27,8 @@ class RealtimeService with WidgetsBindingObserver {
     'payments',
     'groups',
     'group_members',
+    'group_events',
+    'group_event_members',
     'friendships',
     'custom_friends',
   };
@@ -151,6 +153,9 @@ class RealtimeService with WidgetsBindingObserver {
         case 'group_activity':
         case 'group_added':
           title = 'Group Activity';
+          break;
+        case 'event_added':
+          title = 'Added to an Event';
           break;
       }
 

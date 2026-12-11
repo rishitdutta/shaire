@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../database/group_event.dart';
 import '../providers/currency_provider.dart';
+import '../providers/event_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart'; // <-- Import
 import '../providers/group_provider.dart'; // <-- Import
@@ -47,8 +50,27 @@ class _GroupsScreenState extends State<GroupsScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Provider.of<FriendProvider>(context, listen: false)
           .fetchFriendsAndRequests();
-      Provider.of<GroupProvider>(context, listen: false).fetchGroups();
+      final gp = Provider.of<GroupProvider>(context, listen: false);
+      gp.fetchGroups().then((_) {
+        if (mounted) {
+          _prefetchGroupEvents(gp.groups);
+        }
+      });
     });
+  }
+
+  Future<void> _prefetchGroupEvents(List<Map<String, dynamic>> groups,
+      {bool force = false}) async {
+    if (!mounted || groups.isEmpty) return;
+    // One request for every group's events (falls back to one per group
+    // when the batch RPC isn't deployed).
+    await Provider.of<EventProvider>(context, listen: false).fetchAllMyEvents(
+      force: force,
+      fallbackGroupIds: [
+        for (final g in groups)
+          if (g['id'] is int) g['id'] as int,
+      ],
+    );
   }
 
   void _updateSearchQuery() {
@@ -491,6 +513,38 @@ class _GroupsScreenState extends State<GroupsScreen>
                                               .onSurfaceVariant,
                                         ),
                                       )),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.bolt_outlined, size: 20),
+                              tooltip: 'Quick expense',
+                              onPressed: () {
+                                HapticFeedback.lightImpact();
+                                FriendQuickActionModal.show(
+                                  context,
+                                  friend: item,
+                                  onFriendDeleted: () {
+                                    if (mounted) {
+                                      friendProvider.fetchFriendsAndRequests(
+                                          force: true);
+                                      Provider.of<ExpenseProvider>(context,
+                                              listen: false)
+                                          .fetchUserOverallBalances(
+                                              force: true);
+                                    }
+                                  },
+                                  onExpenseAdded: () {
+                                    if (mounted) {
+                                      friendProvider.fetchFriendsAndRequests(
+                                          force: true);
+                                      final exp = Provider.of<ExpenseProvider>(
+                                          context,
+                                          listen: false);
+                                      exp.fetchUserOverallBalances(force: true);
+                                      exp.fetchExpenses(force: true);
+                                    }
+                                  },
+                                );
+                              },
+                            ),
                             onTap: () {
                               final targetId =
                                   item['linked_user_id'] ?? friendId;
@@ -562,6 +616,7 @@ class _GroupsScreenState extends State<GroupsScreen>
   Widget _buildGroupsTabContent(GroupProvider groupProvider) {
     final Color primaryColor = Theme.of(context).colorScheme.primary;
     final Color onPrimaryColor = Theme.of(context).colorScheme.onPrimary;
+    final eventProvider = context.watch<EventProvider>();
 
     final List<Map<String, dynamic>> filteredGroups = groupProvider.groups
         .where((group) => (group['name'] ?? '')
@@ -588,13 +643,21 @@ class _GroupsScreenState extends State<GroupsScreen>
                     message: 'No groups found matching “$_searchQuery”.',
                   )
                 : RefreshIndicator(
-                    onRefresh: () => groupProvider.fetchGroups(force: true),
+                    onRefresh: () async {
+                      await groupProvider.fetchGroups(force: true);
+                      await _prefetchGroupEvents(groupProvider.groups,
+                          force: true);
+                    },
                     child: ListView.builder(
                       physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.only(bottom: 150),
                     itemCount: itemCount,
                     itemBuilder: (context, index) {
                       final group = filteredGroups[index];
+                      final int? groupId = group['id'] as int?;
+                      final liveEvents = groupId != null
+                          ? eventProvider.liveEventsForGroup(groupId)
+                          : const [];
                       return Card(
                         margin: const EdgeInsets.symmetric(
                             horizontal: 16, vertical: 4),
@@ -613,17 +676,61 @@ class _GroupsScreenState extends State<GroupsScreen>
                             child: Icon(Icons.group, color: onPrimaryColor),
                           ),
                           title: Text(group['name'] ?? 'Unnamed Group'),
-                          subtitle:
-                              Text('Members: ${group['member_count'] ?? 0}'),
-                          onTap: () {
-                            Navigator.push(
+                          subtitle: liveEvents.isEmpty
+                              ? Text('Members: ${group['member_count'] ?? 0}')
+                              : Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                          'Members: ${group['member_count'] ?? 0}'),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Text(
+                                          liveEvents.length == 1
+                                              ? 'Live: ${liveEvents.first.displayLabel}'
+                                              : 'Live: ${liveEvents.first.displayLabel} +${liveEvents.length - 1}',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall
+                                              ?.copyWith(
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onPrimaryContainer,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                          onTap: () async {
+                            if (groupId == null) return;
+                            await Navigator.push(
                               context,
                               MaterialPageRoute(
                                 builder: (_) => GroupDetailsScreen(
-                                  groupId: group['id'] as int,
+                                  groupId: groupId,
                                 ),
                               ),
                             );
+                            if (mounted) {
+                              unawaited(eventProvider
+                                  .fetchEventsForGroup(groupId, force: true)
+                                  .catchError((_) => const <GroupEvent>[]));
+                            }
                           },
                           onLongPress: () {
                             HapticFeedback.lightImpact();
@@ -1075,13 +1182,13 @@ class _GroupsScreenState extends State<GroupsScreen>
                           errorMessage = null;
                         });
 
+                        final fp = Provider.of<FriendProvider>(context,
+                            listen: false);
                         try {
                           final groupId =
                               await groupProvider.createGroup(name, null);
 
                           if (selectedFriends.isNotEmpty) {
-                            final fp = Provider.of<FriendProvider>(context,
-                                listen: false);
                             final customIds = <String>{};
                             for (final sid in selectedFriends) {
                               final match = fp.friends

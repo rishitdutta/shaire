@@ -719,6 +719,15 @@ class GroupProvider with ChangeNotifier {
   }
 
   Future<void> deleteGroup(int groupId) async {
+    // Events go first: deleting them unlinks their expenses (event_id is
+    // ON DELETE SET NULL). Otherwise the event trigger keeps those expenses
+    // in this group and the member-removal guard blocks the delete.
+    try {
+      await _supabase.from('group_events').delete().eq('group_id', groupId);
+    } on PostgrestException catch (e) {
+      // 42P01 / PGRST205: events migration not deployed, nothing to remove.
+      if (e.code != '42P01' && e.code != 'PGRST205') rethrow;
+    }
     try {
       await _supabase
           .from('expenses')
