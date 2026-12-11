@@ -947,15 +947,26 @@ class _HomeScreenState extends State<HomeScreen>
       count: 2,
     );
 
+    final now = DateTime.now();
     final liveEvents = <GroupEvent>[];
+    final upcomingEvents = <GroupEvent>[];
     for (final g in groupProvider.groups) {
       final gid = g['id'];
       if (gid is int) {
-        liveEvents.addAll(eventProvider.liveEventsForGroup(gid));
+        liveEvents.addAll(eventProvider.liveEventsForGroup(gid, now: now));
+        upcomingEvents.addAll(
+          eventProvider
+              .eventsForGroup(gid)
+              .where((e) => e.isUpcomingAt(now)),
+        );
       }
     }
     liveEvents.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    final ongoingEvent = liveEvents.isNotEmpty ? liveEvents.first : null;
+    upcomingEvents.sort((a, b) => a.startDate!.compareTo(b.startDate!));
+
+    final ongoingEvent = liveEvents.isNotEmpty
+        ? liveEvents.first
+        : (upcomingEvents.isNotEmpty ? upcomingEvents.first : null);
     final ongoingEventGroupName = ongoingEvent == null
         ? null
         : groupProvider.groups

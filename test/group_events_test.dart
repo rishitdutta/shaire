@@ -283,6 +283,16 @@ void main() {
       expect(ev.isLiveAt(DateTime(2026, 12, 13, 0, 1)), isFalse);
       expect(ev.isPastEndDateAt(DateTime(2026, 12, 12, 23, 59)), isFalse);
       expect(ev.isPastEndDateAt(DateTime(2026, 12, 13, 0, 1)), isTrue);
+      expect(ev.isUpcomingAt(DateTime(2026, 12, 9, 23, 59)), isTrue);
+      expect(ev.isUpcomingAt(DateTime(2026, 12, 10, 0, 1)), isFalse);
+      expect(ev.isUpcomingAt(DateTime(2026, 12, 11)), isFalse);
+      expect(
+        makeEvent(
+          startDate: DateTime(2026, 12, 10),
+          status: GroupEvent.statusEnded,
+        ).isUpcomingAt(DateTime(2026, 12, 9)),
+        isFalse,
+      );
 
       expect(
         makeEvent(

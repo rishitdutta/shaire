@@ -32,6 +32,7 @@ import 'services/deep_link_service.dart';
 import 'services/env_config.dart';
 import 'services/local_notification_service.dart';
 import 'services/logger_service.dart';
+import 'services/quick_access_service.dart';
 import 'services/widget_sync_service.dart';
 import 'widgets/friend_quick_action_modal.dart';
 
@@ -515,8 +516,29 @@ class _MainScreenState extends State<MainScreen> {
   void _openAddExpense() {
     // Returning to the shell refreshes Home and Expenses through their
     // own RouteAware didPopNext hooks — no duplicate fetch needed here.
-    Navigator.push(context,
-        MaterialPageRoute(builder: (context) => const AddExpenseScreen()));
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
+    List<Map<String, dynamic>>? preselectedFriends;
+    if (_selectedIndex == 1 &&
+        friendProvider.selectingFriendsForExpense &&
+        friendProvider.selectedFriendsForExpense.isNotEmpty) {
+      preselectedFriends = List<Map<String, dynamic>>.from(
+          friendProvider.selectedFriendsForExpense);
+      for (final f in preselectedFriends) {
+        final tid = (f['linked_user_id'] ?? f['id'] ?? '').toString();
+        if (tid.isNotEmpty) {
+          unawaited(QuickAccessService.instance.recordFriendAccess(tid));
+        }
+      }
+      friendProvider.clearSelectedFriendsForExpense();
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => AddExpenseScreen(
+          initialSelectedFriends: preselectedFriends,
+        ),
+      ),
+    );
   }
 
   Future<void> _openQuickFriendPicker() async {
@@ -570,7 +592,7 @@ class _MainScreenState extends State<MainScreen> {
                         ),
                       ),
                       title: Text(name),
-                      trailing: const Icon(Icons.bolt_outlined, size: 20),
+                      trailing: const Icon(Icons.add, size: 20),
                       onTap: () => Navigator.pop(ctx, f),
                     );
                   },

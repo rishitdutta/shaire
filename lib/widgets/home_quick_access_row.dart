@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../database/group_event.dart';
@@ -61,23 +62,12 @@ class HomeQuickAccessRow extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-            child: Row(
-              children: [
-                Text(
-                  'Quick Access',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  'Hold for quick expense',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
+            child: Text(
+              'Quick Access',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
           SizedBox(
@@ -125,6 +115,7 @@ class HomeQuickAccessRow extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final ev = ongoingEvent;
     final hasEvent = ev != null;
+    final isLive = hasEvent && liveEventCount > 0;
     final emoji =
         hasEvent && ev.emoji?.trim().isNotEmpty == true ? ev.emoji!.trim() : null;
 
@@ -146,7 +137,7 @@ class HomeQuickAccessRow extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: hasEvent
+              color: isLive
                   ? colorScheme.primary.withValues(alpha: 0.45)
                   : colorScheme.outlineVariant,
             ),
@@ -177,7 +168,7 @@ class HomeQuickAccessRow extends StatelessWidget {
                           ),
                   ),
                   const Spacer(),
-                  if (hasEvent)
+                  if (isLive)
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 6, vertical: 2),
@@ -186,11 +177,30 @@ class HomeQuickAccessRow extends StatelessWidget {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        liveEventCount > 1 ? 'LIVE +${liveEventCount - 1}' : 'LIVE',
+                        liveEventCount > 1
+                            ? 'LIVE +${liveEventCount - 1}'
+                            : 'LIVE',
                         style: const TextStyle(
                           color: AppSemanticColors.onPositiveFill,
                           fontSize: 9,
                           fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    )
+                  else if (hasEvent)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'SOON',
+                        style: TextStyle(
+                          color: colorScheme.onSurfaceVariant,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
@@ -198,7 +208,7 @@ class HomeQuickAccessRow extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                hasEvent ? ev.name : 'No live event',
+                hasEvent ? ev.name : 'No event',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium?.copyWith(
@@ -211,9 +221,13 @@ class HomeQuickAccessRow extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                hasEvent
-                    ? '${ev.members.length} going'
-                    : 'Tap for groups',
+                !hasEvent
+                    ? 'Tap for groups'
+                    : isLive
+                        ? '${ev.members.length} going'
+                        : (ev.startDate != null
+                            ? 'Starts ${DateFormat('MMM d').format(ev.startDate!)}'
+                            : '${ev.members.length} going'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelSmall?.copyWith(

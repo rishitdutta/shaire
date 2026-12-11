@@ -262,6 +262,7 @@ void main() {
     );
 
     expect(find.text('Goa trip'), findsOneWidget);
+    expect(find.text('Hold for quick expense'), findsNothing);
     expect(find.text('Flatmates'), findsOneWidget);
     expect(find.text('Alice'), findsOneWidget);
     expect(find.text('Bob'), findsOneWidget);
@@ -281,5 +282,36 @@ void main() {
     expect(longPressedEvent, 1);
     expect(longPressedGroup, 1);
     expect(longPressedFriends, ['f1', 'f2']);
+
+    // Upcoming event when no live event is ongoing.
+    final upcoming = GroupEvent(
+      id: 11,
+      groupId: 2,
+      name: 'Ski weekend',
+      emoji: '⛷️',
+      startDate: DateTime(2026, 12, 15),
+      endDate: DateTime(2026, 12, 17),
+      createdBy: 'u1',
+      createdAt: DateTime(2026, 12, 1),
+      updatedAt: DateTime(2026, 12, 11),
+      members: const [GroupEventMember(userId: 'u1', fullName: 'You')],
+    );
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => CurrencyProvider(),
+        child: MaterialApp(
+          home: Scaffold(
+            body: HomeQuickAccessRow(
+              ongoingEvent: upcoming,
+              liveEventCount: 0,
+              friendBalanceCurrency: (_) => 'INR',
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Ski weekend'), findsOneWidget);
+    expect(find.text('SOON'), findsOneWidget);
+    expect(find.text('Starts Dec 15'), findsOneWidget);
   });
 }

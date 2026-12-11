@@ -111,6 +111,15 @@ class GroupEvent {
 
   bool get isLive => isLiveAt(DateTime.now());
 
+  /// True when [status] is `'active'` and [startDate] is strictly in the future
+  /// relative to [reference] (date-only).
+  bool isUpcomingAt(DateTime reference) {
+    if (status != statusActive || startDate == null) return false;
+    return _dateOnly(startDate!).isAfter(_dateOnly(reference));
+  }
+
+  bool get isUpcoming => isUpcomingAt(DateTime.now());
+
   bool isPastEndDateAt(DateTime reference) {
     if (endDate == null) return false;
     return _dateOnly(reference).isAfter(_dateOnly(endDate!));

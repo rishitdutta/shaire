@@ -53,6 +53,42 @@ class FriendProvider with ChangeNotifier {
     _friendBalanceCurrency[friendId] = primary;
     _friendBalances[friendId] = CurrencyBalances.owePair(clean[primary] ?? 0.0);
   }
+  bool _selectingFriendsForExpense = false;
+  final Set<String> _selectedFriendIdsForExpense = {};
+
+  bool get selectingFriendsForExpense => _selectingFriendsForExpense;
+  Set<String> get selectedFriendIdsForExpense =>
+      Set.unmodifiable(_selectedFriendIdsForExpense);
+  List<Map<String, dynamic>> get selectedFriendsForExpense => _friends
+      .where((f) => _selectedFriendIdsForExpense.contains(f['id'].toString()))
+      .toList();
+
+  void setSelectingFriendsForExpense(bool active) {
+    _selectingFriendsForExpense = active;
+    if (!active) {
+      _selectedFriendIdsForExpense.clear();
+    }
+    notifyListeners();
+  }
+
+  void toggleFriendForExpense(String friendId) {
+    if (_selectedFriendIdsForExpense.contains(friendId)) {
+      _selectedFriendIdsForExpense.remove(friendId);
+    } else {
+      _selectedFriendIdsForExpense.add(friendId);
+    }
+    notifyListeners();
+  }
+
+  void clearSelectedFriendsForExpense() {
+    if (!_selectingFriendsForExpense && _selectedFriendIdsForExpense.isEmpty) {
+      return;
+    }
+    _selectingFriendsForExpense = false;
+    _selectedFriendIdsForExpense.clear();
+    notifyListeners();
+  }
+
   bool get isLoading => _isLoading || !_hasFetched;
   String? get error => _error;
 
@@ -1335,6 +1371,8 @@ class FriendProvider with ChangeNotifier {
     _friendBalanceCurrency.clear();
     _hasFetched = false;
     _error = null;
+    _selectingFriendsForExpense = false;
+    _selectedFriendIdsForExpense.clear();
     notifyListeners();
   }
 
