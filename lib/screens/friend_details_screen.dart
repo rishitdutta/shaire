@@ -1066,7 +1066,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                       onPressed:
                           _netBalance != 0 ? _settleUp : _openQuickExpense,
                       icon: Icon(
-                          _netBalance != 0 ? Icons.handshake : Icons.bolt,
+                          _netBalance != 0 ? Icons.handshake : Icons.add,
                           size: 18),
                       label: Text(
                           _netBalance != 0 ? 'Settle up' : 'Add quick expense'),
@@ -1087,7 +1087,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                           if (_netBalance != 0)
                             TextButton.icon(
                               onPressed: _openQuickExpense,
-                              icon: const Icon(Icons.bolt, size: 18),
+                              icon: const Icon(Icons.add, size: 18),
                               label: const Text('Quick expense'),
                             ),
                           if (_netBalance != 0 &&

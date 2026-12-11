@@ -1,12 +1,20 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shaire/providers/expense_provider.dart';
+import '../database/group_event.dart';
 import '../providers/currency_provider.dart';
+import '../providers/event_provider.dart';
+import '../providers/friend_provider.dart';
+import '../providers/group_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/app_update_service.dart';
 import '../services/logger_service.dart';
+import '../services/quick_access_service.dart';
+import '../widgets/friend_quick_action_modal.dart';
+import '../widgets/home_quick_access_row.dart';
 import '../widgets/skeleton_loaders.dart';
 import '../widgets/update_dialog.dart';
 import '../services/expense_draft_service.dart';
@@ -15,7 +23,10 @@ import '../database/expense.dart';
 import '../theme/theme.dart';
 import 'add_expense_screen.dart';
 import 'all_activity_screen.dart';
+import 'event_details_screen.dart';
 import 'expense_details_screen.dart';
+import 'friend_details_screen.dart';
+import 'group_details_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -86,12 +97,40 @@ class _HomeScreenState extends State<HomeScreen>
     try {
       final expenseProvider =
           Provider.of<ExpenseProvider>(context, listen: false);
+      final friendProvider =
+          Provider.of<FriendProvider>(context, listen: false);
+      final groupProvider = Provider.of<GroupProvider>(context, listen: false);
+      final eventProvider = Provider.of<EventProvider>(context, listen: false);
+
       final balancesFuture =
           expenseProvider.fetchUserOverallBalances(force: force);
       final expensesFuture = expenseProvider.fetchExpenses(force: force);
+      final friendsFuture =
+          friendProvider.fetchFriendsAndRequests(force: force).catchError((_) {});
+      final groupsFuture = groupProvider.fetchGroups(force: force).catchError((_) {});
+      final qaFuture = QuickAccessService.instance.ensureLoaded();
       final draftFuture = _checkDraft();
 
-      await Future.wait([balancesFuture, expensesFuture, draftFuture]);
+      await Future.wait([
+        balancesFuture,
+        expensesFuture,
+        friendsFuture,
+        groupsFuture,
+        qaFuture,
+        draftFuture,
+      ]);
+
+      if (mounted && groupProvider.groups.isNotEmpty) {
+        unawaited(eventProvider
+            .fetchAllMyEvents(
+              force: force,
+              fallbackGroupIds: [
+                for (final g in groupProvider.groups)
+                  if (g['id'] is int) g['id'] as int,
+              ],
+            )
+            .catchError((_) {}));
+      }
 
       if (!mounted) return;
       setState(() {
@@ -459,8 +498,11 @@ class _HomeScreenState extends State<HomeScreen>
     double amount,
     String currencyCode,
     Color iconColor,
-    IconData icon,
-  ) {
+    IconData icon, {
+    Color? labelColor,
+    Color? valueColor,
+    Color? circleBgColor,
+  }) {
     final currencyProvider = Provider.of<CurrencyProvider>(context);
     final theme = Theme.of(context);
     return Expanded(
@@ -468,7 +510,7 @@ class _HomeScreenState extends State<HomeScreen>
         children: [
           CircleAvatar(
             radius: 16,
-            backgroundColor: theme.colorScheme.surface,
+            backgroundColor: circleBgColor ?? theme.colorScheme.surface,
             child: Icon(
               icon,
               size: 16,
@@ -483,7 +525,7 @@ class _HomeScreenState extends State<HomeScreen>
                 Text(
                   label,
                   style: theme.textTheme.bodySmall!.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                    color: labelColor ?? theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
                 // FittedBox keeps large amounts (₹1,23,456.00) on one line
@@ -495,7 +537,7 @@ class _HomeScreenState extends State<HomeScreen>
                     currencyProvider.formatIn(amount, currencyCode),
                     style: theme.textTheme.titleMedium!.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: theme.colorScheme.onSurface,
+                      color: valueColor ?? theme.colorScheme.onSurface,
                     ),
                   ),
                 ),
@@ -730,6 +772,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Widget _buildBalanceSection(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final expenseProvider = Provider.of<ExpenseProvider>(context);
     final youGet = expenseProvider.youGet;
     final youOwe = expenseProvider.youOwe;
@@ -742,8 +785,25 @@ class _HomeScreenState extends State<HomeScreen>
         .where((e) => e.value.youGet >= 0.01 || e.value.youOwe >= 0.01)
         .toList();
     final positive = netBalance >= 0;
-    final netColor = positive
-        ? AppSemanticColors.positive(context)
+
+    final List<Color> gradientColors = isDark
+        ? const [Color(0xFF2B4D20), Color(0xFF3E6F2D)]
+        : [theme.colorScheme.primaryContainer, theme.colorScheme.primary];
+    final Color primaryText =
+        isDark ? Colors.white : const Color(0xFF14351D);
+    final Color secondaryText =
+        isDark ? const Color(0xFFD6EBD0) : const Color(0xFF1F4B2A);
+    final Color innerPillBg = isDark
+        ? Colors.black.withValues(alpha: 0.22)
+        : Colors.white.withValues(alpha: 0.48);
+    final Color circleBg = isDark
+        ? Colors.white.withValues(alpha: 0.14)
+        : Colors.white.withValues(alpha: 0.85);
+    final Color getColor = isDark
+        ? const Color(0xFFBBE3A3)
+        : AppSemanticColors.positive(context);
+    final Color oweColor = isDark
+        ? const Color(0xFFFFB4AB)
         : AppSemanticColors.negative(context);
 
     return SlideTransition(
@@ -767,11 +827,20 @@ class _HomeScreenState extends State<HomeScreen>
             width: double.infinity,
             padding: const EdgeInsets.all(20.0),
             decoration: BoxDecoration(
-              // Flat, not a gradient: tints read noisy next to the lists and
-              // cost needless shader work on low-end devices.
-              color: theme.colorScheme.surface,
+              gradient: LinearGradient(
+                colors: gradientColors,
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: theme.colorScheme.outlineVariant),
+              boxShadow: [
+                BoxShadow(
+                  color: theme.colorScheme.primary
+                      .withValues(alpha: isDark ? 0.14 : 0.24),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -781,14 +850,15 @@ class _HomeScreenState extends State<HomeScreen>
                     Text(
                       'Total Balance',
                       style: theme.textTheme.titleMedium!.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: secondaryText,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     const Spacer(),
                     Icon(
                       positive ? Icons.trending_up : Icons.trending_down,
                       size: 20,
-                      color: netColor,
+                      color: positive ? primaryText : oweColor,
                     ),
                   ],
                 ),
@@ -800,7 +870,7 @@ class _HomeScreenState extends State<HomeScreen>
                     currencyProvider.formatIn(netBalance, balanceCurrency),
                     style: theme.textTheme.headlineMedium!.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: netColor,
+                      color: primaryText,
                     ),
                   ),
                 ),
@@ -809,8 +879,7 @@ class _HomeScreenState extends State<HomeScreen>
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest
-                        .withValues(alpha: 0.6),
+                    color: innerPillBg,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
@@ -820,8 +889,11 @@ class _HomeScreenState extends State<HomeScreen>
                         'You Get',
                         youGet,
                         balanceCurrency,
-                        AppSemanticColors.positive(context),
+                        getColor,
                         Icons.arrow_upward,
+                        labelColor: secondaryText,
+                        valueColor: primaryText,
+                        circleBgColor: circleBg,
                       ),
                       const SizedBox(width: 24),
                       _buildBalanceIndicator(
@@ -829,8 +901,11 @@ class _HomeScreenState extends State<HomeScreen>
                         'You Owe',
                         youOwe,
                         balanceCurrency,
-                        AppSemanticColors.negative(context),
+                        oweColor,
                         Icons.arrow_downward,
+                        labelColor: secondaryText,
+                        valueColor: primaryText,
+                        circleBgColor: circleBg,
                       ),
                     ],
                   ),
@@ -847,7 +922,7 @@ class _HomeScreenState extends State<HomeScreen>
                       ].join(' · ').replaceFirstMapped(
                           RegExp(r'^y'), (m) => 'Y'),
                       style: theme.textTheme.bodySmall!.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: secondaryText,
                       ),
                     ),
                   ),
@@ -855,6 +930,157 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildQuickAccessSection(BuildContext context) {
+    final groupProvider = Provider.of<GroupProvider>(context);
+    final friendProvider = Provider.of<FriendProvider>(context);
+    final eventProvider = Provider.of<EventProvider>(context);
+
+    final topGroup = QuickAccessService.instance
+        .pickMostAccessedGroup(groupProvider.groups);
+    final topFriends = QuickAccessService.instance.pickTopAccessedFriends(
+      friendProvider.friends,
+      balances: friendProvider.friendBalances,
+      count: 2,
+    );
+
+    final liveEvents = <GroupEvent>[];
+    for (final g in groupProvider.groups) {
+      final gid = g['id'];
+      if (gid is int) {
+        liveEvents.addAll(eventProvider.liveEventsForGroup(gid));
+      }
+    }
+    liveEvents.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final ongoingEvent = liveEvents.isNotEmpty ? liveEvents.first : null;
+    final ongoingEventGroupName = ongoingEvent == null
+        ? null
+        : groupProvider.groups
+            .where((g) => g['id'] == ongoingEvent.groupId)
+            .firstOrNull?['name']
+            ?.toString();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: HomeQuickAccessRow(
+        ongoingEvent: ongoingEvent,
+        liveEventCount: liveEvents.length,
+        topGroup: topGroup,
+        topFriends: topFriends,
+        friendBalances: friendProvider.friendBalances,
+        friendBalanceCurrency: friendProvider.friendBalanceCurrency,
+        onTapEvent: ongoingEvent != null
+            ? () {
+                unawaited(QuickAccessService.instance
+                    .recordGroupAccess(ongoingEvent.groupId));
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => EventDetailsScreen(
+                      eventId: ongoingEvent.id,
+                      groupId: ongoingEvent.groupId,
+                      groupName: ongoingEventGroupName,
+                    ),
+                  ),
+                ).then((_) {
+                  if (mounted) _fetchData();
+                });
+              }
+            : (topGroup != null
+                ? () {
+                    final gid = topGroup['id'] as int;
+                    unawaited(
+                        QuickAccessService.instance.recordGroupAccess(gid));
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => GroupDetailsScreen(groupId: gid),
+                      ),
+                    ).then((_) {
+                      if (mounted) _fetchData();
+                    });
+                  }
+                : null),
+        onLongPressEvent: ongoingEvent != null
+            ? () {
+                unawaited(QuickAccessService.instance
+                    .recordGroupAccess(ongoingEvent.groupId));
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AddExpenseScreen(
+                      groupId: ongoingEvent.groupId,
+                      groupName: ongoingEventGroupName,
+                      eventId: ongoingEvent.id,
+                      eventName: ongoingEvent.displayLabel,
+                      eventCurrency: ongoingEvent.currency,
+                    ),
+                  ),
+                ).then((_) {
+                  if (mounted) _fetchData(force: true);
+                });
+              }
+            : null,
+        onTapGroup: topGroup != null
+            ? () {
+                final gid = topGroup['id'] as int;
+                unawaited(QuickAccessService.instance.recordGroupAccess(gid));
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GroupDetailsScreen(groupId: gid),
+                  ),
+                ).then((_) {
+                  if (mounted) _fetchData();
+                });
+              }
+            : null,
+        onLongPressGroup: topGroup != null
+            ? () {
+                final gid = topGroup['id'] as int;
+                final gname = topGroup['name']?.toString();
+                unawaited(QuickAccessService.instance.recordGroupAccess(gid));
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AddExpenseScreen(
+                      groupId: gid,
+                      groupName: gname,
+                    ),
+                  ),
+                ).then((_) {
+                  if (mounted) _fetchData(force: true);
+                });
+              }
+            : null,
+        onTapFriend: (friend) {
+          final targetId = friend['linked_user_id'] ?? friend['id'];
+          unawaited(
+              QuickAccessService.instance.recordFriendAccess(targetId.toString()));
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => FriendDetailsScreen(friendId: targetId),
+            ),
+          ).then((_) {
+            if (mounted) _fetchData();
+          });
+        },
+        onLongPressFriend: (friend) {
+          final targetId =
+              (friend['linked_user_id'] ?? friend['id']).toString();
+          unawaited(QuickAccessService.instance.recordFriendAccess(targetId));
+          FriendQuickActionModal.show(
+            context,
+            friend: friend,
+            onExpenseAdded: () {
+              if (mounted) _fetchData(force: true);
+            },
+          );
+        },
       ),
     );
   }
@@ -960,6 +1186,7 @@ class _HomeScreenState extends State<HomeScreen>
             slivers: [
               const SliverToBoxAdapter(child: SizedBox(height: 16)),
               SliverToBoxAdapter(child: _buildBalanceSection(context)),
+              SliverToBoxAdapter(child: _buildQuickAccessSection(context)),
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 20, 12, 4),

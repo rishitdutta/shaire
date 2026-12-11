@@ -8,6 +8,7 @@ import 'data_cache.dart';
 import 'local_friend_data_upload.dart';
 import 'logger_service.dart';
 import 'offline_queue_service.dart';
+import 'quick_access_service.dart';
 import 'realtime_service.dart';
 import 'widget_sync_service.dart';
 
@@ -87,6 +88,7 @@ class SessionService {
     LoggerService.info('Signed-in account changed; clearing local data.');
     DataCache.instance.reset();
     BalanceService.instance.reset();
+    QuickAccessService.instance.clearMemory();
     if (next == null) {
       unawaited(WidgetSyncService.instance.clearOnSignOut());
     }

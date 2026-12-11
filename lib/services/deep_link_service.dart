@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
 
 import 'logger_service.dart';
@@ -110,12 +111,16 @@ class DeepLinkService {
   DeepLinkService._();
 
   static final DeepLinkService instance = DeepLinkService._();
+  static const MethodChannel _nativeLaunchChannel =
+      MethodChannel('shaire/widget_launch');
 
   WidgetLaunchAction? _pendingAction;
   bool _pendingConfigureLaunch = false;
   void Function(WidgetLaunchAction action, {bool isConfigureLaunch})? _handler;
   StreamSubscription<Uri?>? _sub;
   bool _started = false;
+  String? _lastHandledUri;
+  DateTime? _lastHandledAt;
 
   bool get _supportsHomeWidget {
     if (kIsWeb) return false;
@@ -128,6 +133,15 @@ class DeepLinkService {
 
     try {
       if (Platform.isAndroid) {
+        _nativeLaunchChannel.setMethodCallHandler((call) async {
+          if (call.method == 'onWidgetUri') {
+            final raw = call.arguments as String?;
+            if (raw != null && raw.isNotEmpty) {
+              _enqueueFromUriString(raw);
+            }
+          }
+        });
+
         final configId =
             await HomeWidget.initiallyLaunchedFromHomeWidgetConfigure();
         if (configId != null && configId.isNotEmpty) {
@@ -136,19 +150,19 @@ class DeepLinkService {
             isConfigureLaunch: true,
           );
         }
+
+        await _consumeNativePendingUri();
       }
 
       final initialUri = await HomeWidget.initiallyLaunchedFromHomeWidget();
-      final initialAction = WidgetLaunchAction.parseUri(initialUri);
-      if (initialAction != null) {
-        _enqueue(initialAction);
+      if (initialUri != null) {
+        _enqueueFromUri(initialUri);
       }
 
       _sub = HomeWidget.widgetClicked.listen(
         (uri) {
-          final action = WidgetLaunchAction.parseUri(uri);
-          if (action != null) {
-            _enqueue(action);
+          if (uri != null) {
+            _enqueueFromUri(uri);
           }
         },
         onError: (Object e) {
@@ -158,6 +172,41 @@ class DeepLinkService {
     } catch (e) {
       LoggerService.warning('DeepLinkService init failed: $e');
     }
+  }
+
+  Future<void> _consumeNativePendingUri() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final raw =
+          await _nativeLaunchChannel.invokeMethod<String>('consumePendingUri');
+      if (raw != null && raw.isNotEmpty) {
+        _enqueueFromUriString(raw);
+      }
+    } catch (_) {}
+  }
+
+  void _enqueueFromUriString(String raw) {
+    final uri = Uri.tryParse(raw);
+    if (uri != null) {
+      _enqueueFromUri(uri);
+    }
+  }
+
+  void _enqueueFromUri(Uri uri) {
+    final raw = uri.toString();
+    final now = DateTime.now();
+    // Deduplicate when both MainActivity's native channel and HomeWidget emit
+    // for the same launch intent.
+    if (_lastHandledUri == raw &&
+        _lastHandledAt != null &&
+        now.difference(_lastHandledAt!) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    final action = WidgetLaunchAction.parseUri(uri);
+    if (action == null) return;
+    _lastHandledUri = raw;
+    _lastHandledAt = now;
+    _enqueue(action);
   }
 
   void registerHandler(
@@ -170,6 +219,24 @@ class DeepLinkService {
       _pendingAction = null;
       _pendingConfigureLaunch = false;
       handler(action, isConfigureLaunch: isConfig);
+      return;
+    }
+    // Safety net: on cold start, MainActivity may finish attaching after init()
+    // ran before runApp(), so re-check native/plugin pending URI once MainScreen
+    // is ready.
+    if (_supportsHomeWidget) {
+      unawaited(() async {
+        await _consumeNativePendingUri();
+        if (_pendingAction == null) {
+          try {
+            final initialUri =
+                await HomeWidget.initiallyLaunchedFromHomeWidget();
+            if (initialUri != null) {
+              _enqueueFromUri(initialUri);
+            }
+          } catch (_) {}
+        }
+      }());
     }
   }
 

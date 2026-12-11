@@ -394,6 +394,9 @@ class _MainScreenState extends State<MainScreen> {
     bool isConfigureLaunch = false,
   }) async {
     if (!mounted) return;
+    // If another route/modal was open when tapping a home-screen widget,
+    // return cleanly to the root shell so the target modal/screen is visible.
+    Navigator.of(context).popUntil((route) => route.isFirst);
     switch (action.type) {
       case WidgetActionType.addExpense:
         Navigator.push(

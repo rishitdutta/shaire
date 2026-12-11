@@ -154,12 +154,6 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
             return name.toLowerCase().contains(query);
           }).toList();
 
-    final pinnedFriends = <Map<String, dynamic>>[];
-    for (final id in _pinnedIds) {
-      final match = friends.where((f) => f['id'].toString() == id).firstOrNull;
-      if (match != null) pinnedFriends.add(match);
-    }
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Home Screen Widgets'),
@@ -217,7 +211,7 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
                                         .androidQuickFriendsProvider,
                                     'Quick Friends',
                                   ),
-                                  icon: const Icon(Icons.bolt_outlined,
+                                  icon: const Icon(Icons.people_outline,
                                       size: 18),
                                   label: const Text('Quick Friends'),
                                 ),
@@ -266,39 +260,6 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
                           'Pick up to ${WidgetSyncService.maxPinnedFriends} friends to appear on the Quick Friends home widget. If none are picked, your top 4 friends are shown.',
                           style: theme.textTheme.bodySmall,
                         ),
-                        if (pinnedFriends.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final f in pinnedFriends)
-                                InputChip(
-                                  avatar: CircleAvatar(
-                                    backgroundColor:
-                                        colorScheme.primaryContainer,
-                                    child: Text(
-                                      _initials((f['full_name'] ??
-                                              f['username'] ??
-                                              'F')
-                                          .toString()),
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        color: colorScheme.onPrimaryContainer,
-                                      ),
-                                    ),
-                                  ),
-                                  label: Text((f['full_name'] ??
-                                          f['username'] ??
-                                          'Friend')
-                                      .toString()),
-                                  onDeleted: () =>
-                                      _toggleFriend(f['id'].toString()),
-                                ),
-                            ],
-                          ),
-                        ],
                         const SizedBox(height: 12),
                         TextField(
                           controller: _searchController,
@@ -354,6 +315,9 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
                                         'Friend')
                                     .toString();
                                 final isSelected = _pinnedIds.contains(id);
+                                final slotNumber = isSelected
+                                    ? _pinnedIds.indexOf(id) + 1
+                                    : null;
                                 final bal = friendProvider.friendBalances[id];
                                 final net = (bal?['youAreOwed'] ?? 0.0) -
                                     (bal?['youOwe'] ?? 0.0);
@@ -379,13 +343,38 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
                                       ),
                                     ),
                                   ),
-                                  title: Text(
-                                    name,
-                                    style: TextStyle(
-                                      fontWeight: isSelected
-                                          ? FontWeight.w600
-                                          : FontWeight.normal,
-                                    ),
+                                  title: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          name,
+                                          style: TextStyle(
+                                            fontWeight: isSelected
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                          ),
+                                        ),
+                                      ),
+                                      if (slotNumber != null)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: colorScheme.primaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            'Slot $slotNumber',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w700,
+                                              color: colorScheme
+                                                  .onPrimaryContainer,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                   subtitle: Text(
                                     net.abs() < 0.01

@@ -15,7 +15,9 @@ import '../widgets/friend_quick_action_modal.dart';
 import '../theme/theme.dart';
 import 'friend_details_screen.dart';
 import 'group_details_screen.dart';
+import 'add_expense_screen.dart';
 import '../services/friendly_error.dart';
+import '../services/quick_access_service.dart';
 
 class GroupsScreen extends StatefulWidget {
   const GroupsScreen({super.key});
@@ -34,6 +36,9 @@ class _GroupsScreenState extends State<GroupsScreen>
   final TextEditingController _addFriendController = TextEditingController();
   final TextEditingController _joinGroupController = TextEditingController();
   final TextEditingController _createGroupController = TextEditingController();
+
+  bool _selectingFriendsForExpense = false;
+  final Set<String> _selectedFriendIdsForExpense = {};
 
   @override
   void initState() {
@@ -71,6 +76,64 @@ class _GroupsScreenState extends State<GroupsScreen>
           if (g['id'] is int) g['id'] as int,
       ],
     );
+  }
+
+  void _toggleFriendForQuickExpense(String friendId) {
+    setState(() {
+      if (_selectedFriendIdsForExpense.contains(friendId)) {
+        _selectedFriendIdsForExpense.remove(friendId);
+      } else {
+        _selectedFriendIdsForExpense.add(friendId);
+      }
+    });
+  }
+
+  Future<void> _launchSelectedFriendsExpense(
+      FriendProvider friendProvider) async {
+    final chosen = friendProvider.friends
+        .where((f) => _selectedFriendIdsForExpense.contains(f['id'].toString()))
+        .toList();
+    if (chosen.isEmpty) return;
+
+    for (final f in chosen) {
+      final tid = (f['linked_user_id'] ?? f['id'] ?? '').toString();
+      if (tid.isNotEmpty) {
+        unawaited(QuickAccessService.instance.recordFriendAccess(tid));
+      }
+    }
+
+    setState(() {
+      _selectingFriendsForExpense = false;
+      _selectedFriendIdsForExpense.clear();
+    });
+
+    if (chosen.length == 1) {
+      await FriendQuickActionModal.show(
+        context,
+        friend: chosen.first,
+        onExpenseAdded: () {
+          if (!mounted) return;
+          friendProvider.fetchFriendsAndRequests(force: true);
+          final exp = Provider.of<ExpenseProvider>(context, listen: false);
+          exp.fetchUserOverallBalances(force: true);
+          exp.fetchExpenses(force: true);
+        },
+      );
+      return;
+    }
+
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AddExpenseScreen(initialSelectedFriends: chosen),
+      ),
+    );
+    if (changed == true && mounted) {
+      friendProvider.fetchFriendsAndRequests(force: true);
+      final exp = Provider.of<ExpenseProvider>(context, listen: false);
+      exp.fetchUserOverallBalances(force: true);
+      exp.fetchExpenses(force: true);
+    }
   }
 
   void _updateSearchQuery() {
@@ -261,19 +324,53 @@ class _GroupsScreenState extends State<GroupsScreen>
                       final itemType = item['_type'];
 
                       if (itemType == 'header') {
+                        final title = item['title'] as String;
                         return Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
-                          child: Text(
-                            item['title'] as String,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
+                          padding: const EdgeInsets.fromLTRB(20, 14, 16, 6),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  title,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                      ),
                                 ),
+                              ),
+                              if (title == 'Friends' &&
+                                  filteredFriends.isNotEmpty)
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
+                                  ),
+                                  onPressed: () {
+                                    setState(() {
+                                      _selectingFriendsForExpense =
+                                          !_selectingFriendsForExpense;
+                                      _selectedFriendIdsForExpense.clear();
+                                    });
+                                  },
+                                  icon: Icon(
+                                    _selectingFriendsForExpense
+                                        ? Icons.close
+                                        : Icons.checklist_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    _selectingFriendsForExpense
+                                        ? 'Cancel'
+                                        : 'Select for expense',
+                                  ),
+                                ),
+                            ],
                           ),
                         );
                       } else if (itemType == 'pending') {
@@ -513,41 +610,23 @@ class _GroupsScreenState extends State<GroupsScreen>
                                               .onSurfaceVariant,
                                         ),
                                       )),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.bolt_outlined, size: 20),
-                              tooltip: 'Quick expense',
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                FriendQuickActionModal.show(
-                                  context,
-                                  friend: item,
-                                  onFriendDeleted: () {
-                                    if (mounted) {
-                                      friendProvider.fetchFriendsAndRequests(
-                                          force: true);
-                                      Provider.of<ExpenseProvider>(context,
-                                              listen: false)
-                                          .fetchUserOverallBalances(
-                                              force: true);
-                                    }
-                                  },
-                                  onExpenseAdded: () {
-                                    if (mounted) {
-                                      friendProvider.fetchFriendsAndRequests(
-                                          force: true);
-                                      final exp = Provider.of<ExpenseProvider>(
-                                          context,
-                                          listen: false);
-                                      exp.fetchUserOverallBalances(force: true);
-                                      exp.fetchExpenses(force: true);
-                                    }
-                                  },
-                                );
-                              },
-                            ),
+                            trailing: _selectingFriendsForExpense
+                                ? Checkbox(
+                                    value: _selectedFriendIdsForExpense
+                                        .contains(friendId),
+                                    onChanged: (_) =>
+                                        _toggleFriendForQuickExpense(friendId),
+                                  )
+                                : null,
                             onTap: () {
+                              if (_selectingFriendsForExpense) {
+                                _toggleFriendForQuickExpense(friendId);
+                                return;
+                              }
                               final targetId =
                                   item['linked_user_id'] ?? friendId;
+                              unawaited(QuickAccessService.instance
+                                  .recordFriendAccess(targetId.toString()));
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
@@ -561,7 +640,16 @@ class _GroupsScreenState extends State<GroupsScreen>
                               });
                             },
                             onLongPress: () {
+                              if (_selectingFriendsForExpense) {
+                                _toggleFriendForQuickExpense(friendId);
+                                return;
+                              }
                               HapticFeedback.lightImpact();
+                              final targetId =
+                                  (item['linked_user_id'] ?? friendId)
+                                      .toString();
+                              unawaited(QuickAccessService.instance
+                                  .recordFriendAccess(targetId));
                               FriendQuickActionModal.show(
                                 context,
                                 friend: item,
@@ -595,10 +683,60 @@ class _GroupsScreenState extends State<GroupsScreen>
                     },
                   ),
                 ),
-        Positioned(
-          right: 16,
-          bottom: 16,
-          child: FloatingActionButton(
+        if (_selectingFriendsForExpense)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: Material(
+              elevation: 4,
+              borderRadius: BorderRadius.circular(16),
+              color: Theme.of(context).colorScheme.surface,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      '${_selectedFriendIdsForExpense.length} selected',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _selectingFriendsForExpense = false;
+                          _selectedFriendIdsForExpense.clear();
+                        });
+                      },
+                      child: const Text('Cancel'),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton.icon(
+                      onPressed: _selectedFriendIdsForExpense.isEmpty
+                          ? null
+                          : () => _launchSelectedFriendsExpense(friendProvider),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Quick expense'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: FloatingActionButton(
             heroTag: 'addFriendFab',
             backgroundColor: primaryColor,
             foregroundColor: onPrimaryColor,
@@ -718,6 +856,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                                 ),
                           onTap: () async {
                             if (groupId == null) return;
+                            unawaited(QuickAccessService.instance
+                                .recordGroupAccess(groupId));
                             await Navigator.push(
                               context,
                               MaterialPageRoute(

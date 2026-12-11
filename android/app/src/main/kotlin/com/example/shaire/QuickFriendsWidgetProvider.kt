@@ -126,7 +126,7 @@ class QuickFriendsWidgetProvider : HomeWidgetProvider() {
                         slot.containerId,
                         WidgetLaunchHelper.launchActivityPendingIntent(
                             context,
-                            100 + index,
+                            (appWidgetId * 10) + index + 100,
                             uri,
                         ),
                     )

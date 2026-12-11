@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shaire/database/group_event.dart';
 import 'package:shaire/providers/currency_provider.dart';
 import 'package:shaire/services/deep_link_service.dart';
+import 'package:shaire/services/quick_access_service.dart';
 import 'package:shaire/widgets/friend_quick_action_modal.dart';
+import 'package:shaire/widgets/home_quick_access_row.dart';
 import 'package:shaire/widgets/receipt_scanner_section.dart';
 import 'package:shaire/widgets/split_options_widget.dart';
 
@@ -163,5 +167,119 @@ void main() {
     expect(committedAmt, 120.0);
     expect(committedType, BillEntryType.item);
     expect(rowKey.currentState!.hasPendingInput, isFalse);
+  });
+
+  group('QuickAccessService', () {
+    test('picks most accessed group and top 2 friends with active balance tiebreak',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      QuickAccessService.instance.clearMemory();
+
+      final groups = [
+        {'id': 1, 'name': 'Roommates', 'member_count': 3},
+        {'id': 2, 'name': 'Goa Squad', 'member_count': 5},
+      ];
+      final friends = [
+        {'id': 'f1', 'full_name': 'Alice Zero'},
+        {'id': 'f2', 'full_name': 'Bob Active'},
+        {'id': 'f3', 'full_name': 'Charlie Top'},
+      ];
+      final balances = {
+        'f1': {'youAreOwed': 0.0, 'youOwe': 0.0},
+        'f2': {'youAreOwed': 150.0, 'youOwe': 0.0},
+        'f3': {'youAreOwed': 0.0, 'youOwe': 0.0},
+      };
+
+      await QuickAccessService.instance.recordGroupAccess(2);
+      await QuickAccessService.instance.recordFriendAccess('f3');
+      await QuickAccessService.instance.recordFriendAccess('f3');
+
+      final pickedGroup =
+          QuickAccessService.instance.pickMostAccessedGroup(groups);
+      expect(pickedGroup?['id'], 2);
+
+      final pickedFriends = QuickAccessService.instance.pickTopAccessedFriends(
+        friends,
+        balances: balances,
+        count: 2,
+      );
+      expect(pickedFriends.map((f) => f['id']).toList(), ['f3', 'f2']);
+    });
+  });
+
+  testWidgets('HomeQuickAccessRow renders cells and fires tap & long-press callbacks',
+      (WidgetTester tester) async {
+    int tapped = 0;
+    int longPressedEvent = 0;
+    int longPressedGroup = 0;
+    final longPressedFriends = <String>[];
+
+    final event = GroupEvent(
+      id: 9,
+      groupId: 2,
+      name: 'Goa trip',
+      emoji: '🏖',
+      startDate: DateTime(2026, 12, 10),
+      endDate: DateTime(2026, 12, 15),
+      createdBy: 'u1',
+      createdAt: DateTime(2026, 12, 1),
+      updatedAt: DateTime(2026, 12, 11),
+      members: const [
+        GroupEventMember(userId: 'u1', fullName: 'You'),
+        GroupEventMember(userId: 'u2', fullName: 'Alice'),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => CurrencyProvider(),
+        child: MaterialApp(
+          home: Scaffold(
+            body: HomeQuickAccessRow(
+              ongoingEvent: event,
+              liveEventCount: 1,
+              topGroup: const {'id': 2, 'name': 'Flatmates', 'member_count': 4},
+              topFriends: const [
+                {'id': 'f1', 'full_name': 'Alice Smith'},
+                {'id': 'f2', 'full_name': 'Bob Patel'},
+              ],
+              friendBalances: const {
+                'f1': {'youAreOwed': 250.0, 'youOwe': 0.0},
+                'f2': {'youAreOwed': 0.0, 'youOwe': 100.0},
+              },
+              friendBalanceCurrency: (_) => 'INR',
+              onTapEvent: () => tapped++,
+              onLongPressEvent: () => longPressedEvent++,
+              onTapGroup: () => tapped++,
+              onLongPressGroup: () => longPressedGroup++,
+              onTapFriend: (_) => tapped++,
+              onLongPressFriend: (f) =>
+                  longPressedFriends.add(f['id'].toString()),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Goa trip'), findsOneWidget);
+    expect(find.text('Flatmates'), findsOneWidget);
+    expect(find.text('Alice'), findsOneWidget);
+    expect(find.text('Bob'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('qa_event_cell')));
+    await tester.tap(find.byKey(const ValueKey('qa_group_cell')));
+    await tester.tap(find.byKey(const ValueKey('qa_friend_f1')));
+    await tester.pump();
+    expect(tapped, 3);
+
+    await tester.longPress(find.byKey(const ValueKey('qa_event_cell')));
+    await tester.longPress(find.byKey(const ValueKey('qa_group_cell')));
+    await tester.longPress(find.byKey(const ValueKey('qa_friend_f1')));
+    await tester.longPress(find.byKey(const ValueKey('qa_friend_f2')));
+    await tester.pump();
+
+    expect(longPressedEvent, 1);
+    expect(longPressedGroup, 1);
+    expect(longPressedFriends, ['f1', 'f2']);
   });
 }

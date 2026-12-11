@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +8,7 @@ import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../services/amount_calculator.dart';
 import '../services/friendly_error.dart';
+import '../services/quick_access_service.dart';
 import '../services/quick_expense_service.dart';
 import '../services/quick_tags_service.dart';
 import '../theme/theme.dart';
@@ -303,6 +305,10 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
       }
 
       if (mounted) {
+        final accessId = (_linkedUserId ?? _friendId ?? '').toString();
+        if (accessId.isNotEmpty) {
+          unawaited(QuickAccessService.instance.recordFriendAccess(accessId));
+        }
         try {
           await Future.wait([
             Provider.of<FriendProvider>(context, listen: false)

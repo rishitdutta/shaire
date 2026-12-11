@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:ota_update/ota_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -88,10 +89,49 @@ class AppUpdateService {
   static const String githubRepo = 'shaire';
   static const String _skippedTagKey = 'skipped_update_tag';
   static const String _lastCheckKey = 'last_update_check_ms';
+  static const MethodChannel _updateChannel = MethodChannel('shaire/app_update');
+
+  static const List<String> _knownAbiTokens = [
+    'arm64-v8a',
+    'armeabi-v7a',
+    'armeabi',
+    'x86_64',
+    'x86',
+  ];
 
   static Uri get latestReleaseUri => Uri.parse(
         'https://api.github.com/repos/$githubOwner/$githubRepo/releases/latest',
       );
+
+  /// Queries Android's `Build.SUPPORTED_ABIS` ordered by preference.
+  static Future<List<String>> getDeviceSupportedAbis() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return const [];
+    }
+    try {
+      final res =
+          await _updateChannel.invokeListMethod<String>('getSupportedAbis');
+      if (res == null) return const [];
+      return res
+          .map((e) => e.trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Removes Flutter's `--split-per-abi` versionCode offset (1000 / 2000 / 4000)
+  /// when comparing against un-offset tag build numbers (e.g. `v1.0.1+7`).
+  static int normalizeSplitBuildNumber(int build, {int? remoteBuild}) {
+    if (remoteBuild != null && remoteBuild < 1000 && build >= 1000 && build < 10000) {
+      final prefix = build ~/ 1000;
+      if (prefix == 1 || prefix == 2 || prefix == 4) {
+        return build % 1000;
+      }
+    }
+    return build;
+  }
 
   /// Returns true if [remoteTag] is strictly newer than [currentVersion]
   /// (with optional [currentBuild]).
@@ -104,21 +144,90 @@ class AppUpdateService {
     final currentBase = ParsedVersion.tryParse(currentVersion);
     if (remote == null || currentBase == null) return false;
 
+    final rawBuild = int.tryParse(currentBuild ?? '') ?? currentBase.build;
+    final normalizedBuild = rawBuild == null
+        ? null
+        : normalizeSplitBuildNumber(rawBuild, remoteBuild: remote.build);
+
     final current = ParsedVersion(
       currentBase.major,
       currentBase.minor,
       currentBase.patch,
-      int.tryParse(currentBuild ?? '') ?? currentBase.build,
+      normalizedBuild,
     );
     return remote.compareTo(current) > 0;
   }
 
+  static bool _isUniversalOrGenericApk(String lowerName) {
+    if (lowerName.contains('universal')) return true;
+    for (final token in _knownAbiTokens) {
+      if (lowerName.contains(token)) return false;
+    }
+    return true;
+  }
+
+  /// Selects the best matching APK asset for [supportedAbis] (ordered by
+  /// preference), falling back to a universal/generic APK if available.
+  static Map<String, dynamic>? selectBestApkAsset(
+    List<dynamic> assets, {
+    List<String> supportedAbis = const [],
+  }) {
+    final apks = <Map<String, dynamic>>[];
+    for (final raw in assets) {
+      if (raw is! Map) continue;
+      final map = Map<String, dynamic>.from(raw);
+      final name = (map['name'] ?? '').toString().toLowerCase();
+      final url = (map['browser_download_url'] ?? '').toString();
+      if (name.endsWith('.apk') && url.isNotEmpty) {
+        apks.add(map);
+      }
+    }
+    if (apks.isEmpty) return null;
+
+    final releaseApks = apks
+        .where((a) => (a['name'] ?? '').toString().toLowerCase().contains('release'))
+        .toList();
+    final candidates = releaseApks.isNotEmpty ? releaseApks : apks;
+
+    if (supportedAbis.isNotEmpty) {
+      for (final rawAbi in supportedAbis) {
+        final abi = rawAbi.trim().toLowerCase();
+        if (abi.isEmpty) continue;
+        for (final asset in candidates) {
+          final lower = (asset['name'] ?? '').toString().toLowerCase();
+          if (lower.contains(abi)) {
+            return asset;
+          }
+        }
+      }
+      // Fall back to universal/non-ABI-tagged APK if one exists alongside
+      // or instead of split APKs.
+      for (final asset in candidates) {
+        final lower = (asset['name'] ?? '').toString().toLowerCase();
+        if (_isUniversalOrGenericApk(lower)) {
+          return asset;
+        }
+      }
+      return null;
+    }
+
+    for (final asset in candidates) {
+      final lower = (asset['name'] ?? '').toString().toLowerCase();
+      if (_isUniversalOrGenericApk(lower)) {
+        return asset;
+      }
+    }
+    return candidates.first;
+  }
+
   /// Parses a GitHub Releases API JSON payload into [AppUpdateInfo] if it
-  /// contains a `.apk` asset and is newer than [currentVersion]/[currentBuild].
+  /// contains a compatible `.apk` asset and is newer than
+  /// [currentVersion]/[currentBuild].
   static AppUpdateInfo? parseReleaseIfNewer(
     Map<String, dynamic> json, {
     required String currentVersion,
     String? currentBuild,
+    List<String> supportedAbis = const [],
   }) {
     if (json['draft'] == true || json['prerelease'] == true) {
       return null;
@@ -137,15 +246,7 @@ class AppUpdateService {
     final assets = json['assets'];
     if (assets is! List) return null;
 
-    Map<String, dynamic>? apkAsset;
-    for (final raw in assets) {
-      if (raw is! Map) continue;
-      final name = (raw['name'] ?? '').toString().toLowerCase();
-      if (name.endsWith('.apk')) {
-        apkAsset = Map<String, dynamic>.from(raw);
-        if (name.contains('release')) break;
-      }
-    }
+    final apkAsset = selectBestApkAsset(assets, supportedAbis: supportedAbis);
     if (apkAsset == null) return null;
 
     final downloadUrl = (apkAsset['browser_download_url'] ?? '').toString();
@@ -207,10 +308,12 @@ class AppUpdateService {
       final decoded = jsonDecode(response.body);
       if (decoded is! Map<String, dynamic>) return null;
 
+      final abis = await getDeviceSupportedAbis();
       final info = parseReleaseIfNewer(
         decoded,
         currentVersion: pkg.version,
         currentBuild: pkg.buildNumber,
+        supportedAbis: abis,
       );
       if (info == null) return null;
 

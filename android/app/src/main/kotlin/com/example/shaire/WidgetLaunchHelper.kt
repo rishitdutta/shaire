@@ -17,6 +17,9 @@ internal object WidgetLaunchHelper {
         val intent = Intent(context, MainActivity::class.java).apply {
             data = uri
             action = HomeWidgetLaunchIntent.HOME_WIDGET_LAUNCH_ACTION
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
 
         var flags = PendingIntent.FLAG_UPDATE_CURRENT

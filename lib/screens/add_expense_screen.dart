@@ -51,6 +51,7 @@ class AddExpenseScreen extends StatefulWidget {
   final String? eventCurrency;
   final dynamic friendId;
   final String? friendName;
+  final List<Map<String, dynamic>>? initialSelectedFriends;
   final bool resumeDraft;
   final Expense? editingExpense;
   final List<Map<String, dynamic>>? initialParticipants;
@@ -65,6 +66,7 @@ class AddExpenseScreen extends StatefulWidget {
     this.eventCurrency,
     this.friendId,
     this.friendName,
+    this.initialSelectedFriends,
     this.resumeDraft = false,
     this.editingExpense,
     this.initialParticipants,
@@ -110,6 +112,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   String? _activeEventName;
   GroupEvent? _activeEvent;
   int _groupMemberPrefillCount = 0;
+  int _prefillFriendsCount = 0;
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   final _supabase = Supabase.instance.client;
@@ -198,8 +201,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       return true;
     }
 
-    final int prefilledCount =
-        _groupMemberPrefillCount + (widget.friendId != null ? 1 : 0);
+    final int prefilledCount = _groupMemberPrefillCount +
+        _prefillFriendsCount +
+        (widget.friendId != null ? 1 : 0);
     if (_selectedContactsData.length > prefilledCount) return true;
 
     return false;
@@ -503,6 +507,30 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         'name': widget.friendName!,
         'isGroup': false,
       });
+    }
+
+    if (widget.initialSelectedFriends != null &&
+        widget.initialSelectedFriends!.isNotEmpty) {
+      for (final f in widget.initialSelectedFriends!) {
+        final name =
+            (f['full_name'] ?? f['username'] ?? f['name'] ?? 'Friend')
+                .toString();
+        final linkedId = f['linked_user_id']?.toString();
+        final id = (linkedId != null && linkedId.isNotEmpty)
+            ? linkedId
+            : f['id']?.toString();
+        if (id == null || id.isEmpty) continue;
+        _addSelectedContact({
+          'id': id,
+          'name': name,
+          'username': f['username'],
+          'avatar_url': f['avatar_url'],
+          'is_custom': f['is_custom'] == true &&
+              (linkedId == null || linkedId.isEmpty),
+          'isGroup': false,
+        });
+      }
+      _prefillFriendsCount = widget.initialSelectedFriends!.length;
     }
 
     if (widget.editingExpense != null) {
