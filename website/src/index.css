@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+/* Class-based dark mode (toggled on <html>), defaulting to the system setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Design tokens mirror the Shaire app theme (lib/theme/theme.dart):
+ * primary #99CF70, primaryDark #85B762, accent #BBE3A3, on-primary #14351D,
+ * AA-safe brand text #477326, error #B0554D, dark background #161616, cards #212121.
+ */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "Noto Sans", sans-serif;
+  --font-display: "Outfit", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --color-brand: #99cf70;
+  --color-brand-strong: #85b762;
+  --color-brand-soft: #bbe3a3;
+  --color-brand-tint: #eef7e6;
+  --color-brand-ink: #477326;
+  --color-brand-deep: #14351d;
+  --color-olive: #74865e;
+
+  --color-neg: #b0554d;
+  --color-neg-soft: #e39a92;
+
+  --color-paper: #f6f8f3;
+  --color-night: #161616;
+  --color-night-alt: #1b1b1b;
+  --color-night-card: #212121;
+
+  --animate-fade-in: fade-in 180ms ease-out;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: #ffffff;
+    color: #161616;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    background-color: var(--color-night);
+    color: #e2e7e0;
+  }
+
+  /* Keep anchored sections clear of the sticky header. */
+  [id] {
+    scroll-margin-top: 5rem;
+  }
+
+  ::selection {
+    background-color: var(--color-brand-soft);
+    color: var(--color-brand-deep);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand-ink);
+    outline-offset: 2px;
+    border-radius: 0.375rem;
+  }
+
+  .dark :focus-visible {
+    outline-color: var(--color-brand);
+  }
+
+  summary {
+    cursor: pointer;
+    list-style: none;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

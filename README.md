@@ -1,5 +1,7 @@
 # ![Shaire App](assets/images/logo-full.png?text=Shaire+App+Logo)
 
+**[Website](https://rishitdutta.github.io/shaire/)** · **[Latest Release](https://github.com/rishitdutta/shaire/releases/latest)**
+
 Split bills, simplify group debts, and track spending with AI receipt scanning.
 
 Shaire is an open-source Flutter app backed by Supabase for managing shared expenses between friends and groups. Scan receipts into itemized splits with Gemini, simplify tangled group debts with an interactive graph, work offline without losing edits, and export statements as PDF or CSV.
@@ -86,6 +88,7 @@ shaire/
 ├── supabase/
 │   └── functions/
 │       └── scan-receipt/  # Deno Edge Function calling Gemini 2.5 Flash
+├── website/               # Product landing page (deployed to GitHub Pages)
 └── test/                  # Unit and widget tests
 ```
 

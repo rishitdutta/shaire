@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Shaire — Free &amp; open-source bill splitting with AI receipt scanning</title>
+    <meta
+      name="description"
+      content="Shaire is a free, open-source (GPL-3.0) app for splitting bills and tracking shared expenses. Scan receipts into itemized splits, simplify group debts to the fewest payments, and keep working offline."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#161616" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Shaire" />
+    <meta property="og:title" content="Shaire — Free &amp; open-source bill splitting" />
+    <meta
+      property="og:description"
+      content="Split bills, simplify group debts, and track spending with AI receipt scanning. Open source under GPL-3.0."
+    />
+    <meta name="twitter:card" content="summary" />
+
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-8.5 0 132 132'%3E%3Cpath fill='%2399CF70' d='M60.1711 8.13306C60.1711 5.33479 57.4867 3.31642 54.9008 4.38576C52.9076 5.21001 50.9454 6.17436 49.0267 7.28213C26.6403 20.2069 18.2049 48.0159 29.0037 70.9918C29.993 73.0967 32.5881 73.7831 34.6023 72.6202L58.0655 59.0737C59.3685 58.3215 60.1711 56.9312 60.1711 55.4267V8.13306Z'/%3E%3Cpath fill='%2374865E' d='M71.0151 48.4822C71.0151 49.8667 72.5139 50.732 73.7129 50.0397L112.823 27.4593C114.838 26.2964 115.541 23.7071 114.213 21.7978C105.019 8.58081 90.2729 1.09146 75.0045 0.677403C72.7676 0.616741 71.0151 2.48328 71.0151 4.72101V48.4822Z'/%3E%3Cpath fill='%2399CF70' d='M54.8287 123.561C54.8287 126.359 57.5131 128.378 60.099 127.308C62.0922 126.484 64.0544 125.52 65.9731 124.412C88.3595 111.487 96.7949 83.6781 85.9961 60.7022C85.0068 58.5973 82.4117 57.9108 80.3975 59.0737L56.9343 72.6202C55.6313 73.3725 54.8287 74.7627 54.8287 76.2673V123.561Z'/%3E%3Cpath fill='%2374865E' d='M43.9847 83.2118C43.9847 81.8273 42.4859 80.962 41.2869 81.6542L2.1764 104.235C0.16218 105.398 -0.541771 107.987 0.786418 109.896C9.98086 123.113 24.7269 130.603 39.9953 131.017C42.2322 131.077 43.9847 129.211 43.9847 126.973V83.2118Z'/%3E%3C/svg%3E"
+    />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700&display=swap"
+    />
+
+    <script>
+      // Apply the saved (or system) theme before first paint to avoid a flash.
+      (function () {
+        try {
+          var saved = localStorage.getItem("shaire-theme");
+          var dark = saved
+            ? saved === "dark"
+            : window.matchMedia("(prefers-color-scheme: dark)").matches;
+          if (dark) document.documentElement.classList.add("dark");
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <div style="max-width: 40rem; margin: 3rem auto; padding: 0 1rem; font-family: system-ui, sans-serif; line-height: 1.6">
+        <h1>Shaire</h1>
+        <p>Free and open-source bill splitting and expense management.</p>
+        <p>
+          <a href="https://github.com/rishitdutta/shaire/releases/latest">Download the latest Android release</a>
+          ·
+          <a href="https://github.com/rishitdutta/shaire">Source code on GitHub</a>
+        </p>
+      </div>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
