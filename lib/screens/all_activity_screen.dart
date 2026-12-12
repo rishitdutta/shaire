@@ -847,19 +847,24 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
                                               });
                                             },
                                           ),
-                                        CircleAvatar(
-                                          radius: 20,
-                                          backgroundColor: theme
-                                              .colorScheme.primaryContainer,
-                                          child: Icon(
-                                            expense.isSettlement
-                                                ? Icons.handshake
-                                                : _getCategoryIcon(
-                                                    expense.categoryName),
-                                            color: theme.colorScheme
-                                                .onPrimaryContainer,
-                                          ),
-                                        ),
+                                        Builder(builder: (context) {
+                                          final badge = AppPalette.categoryColors(
+                                            context,
+                                            expense.categoryName,
+                                            isSettlement: expense.isSettlement,
+                                          );
+                                          return CircleAvatar(
+                                            radius: 20,
+                                            backgroundColor: badge.background,
+                                            child: Icon(
+                                              expense.isSettlement
+                                                  ? Icons.handshake
+                                                  : _getCategoryIcon(
+                                                      expense.categoryName),
+                                              color: badge.foreground,
+                                            ),
+                                          );
+                                        }),
                                         const SizedBox(width: 12),
                                         Expanded(
                                           child: Column(

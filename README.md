@@ -18,11 +18,24 @@ Shaire is an open-source Flutter app backed by Supabase for managing shared expe
 
 ### Expense Splitting & Settlements
 
-- **Flexible splits** — Split equally, by exact amounts, or by percentage, with single or multiple payers. All split math runs in integer cents so shares always add up to the exact bill total.
+- **Flexible splits & inline calculator** — Split equally, by exact amounts, or by percentage, with single or multiple payers. Built-in arithmetic expressions (`+`, `-`, `*`, `/`) work directly inside total and manual share inputs, and all split math runs in integer cents so shares always match the bill total.
 - **Per-member group splits** — Selecting a group expands its members so you can include or exclude specific people while keeping the expense tagged to the group.
-- **Friends & custom contacts** — Add registered users by username, email, or `io.supabase.shaire://add-friend` deep link, or track balances with custom (unlinked) friends and link them later.
+- **Friends, custom contacts & quick expenses** — Add registered users by username, email, or `io.supabase.shaire://add-friend` deep link, or track balances with custom (name-only) friends and link them later. Select friends in the Friends tab and tap **`+`** to start an expense with them pre-added, or long-press a friend for an instant quick expense.
 - **Explicit settlements** — Record full or partial settlements in either direction with optional notes and full history.
 - **Drafts & quick tags** — Unfinished expenses auto-save locally; reusable quick tags speed up repeat entries.
+
+### Group Events & Quick Access
+
+- **Events inside groups** — Organize trips or occasions (e.g., *"Goa trip"*) for a subset of group members with optional dates, emoji, and event currency while keeping overall group balances unified.
+- **Event balances & summaries** — View day-grouped event expenses, per-event simplified debts with one-tap settlement (recognizing debts already settled at the group level), category/daily breakdowns, and exportable PDF trip summaries.
+- **Live-event smart defaults** — Adding an expense to a group with one ongoing event pre-selects that event and its members automatically, with quick switching or unlinking.
+- **Home Quick Access** — The Home dashboard pairs the green **Total Balance** summary card with a 3-cell **Quick Access** strip featuring your ongoing (or next upcoming) event, most-used group, and top 2 friends (tap to open, long-press for quick expense).
+
+### Home Screen Widgets & Deep Links
+
+- **Add Expense widget** — Shows live get/owe/net totals and shortcuts to **Add Expense**, **Scan Receipt**, or an active live event.
+- **Quick Friends widget** — Pin up to 4 friends with their live net balance and tap any friend to launch their quick expense modal straight from the home screen.
+- **Deep link routing** — Supports `shaire://add-expense`, `shaire://quick-expense`, `shaire://configure-widgets`, and `shaire://group/<id>/event/<id>`.
 
 ### AI Receipt Scanning & Analytics
 
@@ -40,13 +53,14 @@ Shaire is an open-source Flutter app backed by Supabase for managing shared expe
 - **Memory cache + Supabase Realtime** — Per-key TTL caching keeps tab switches instant while a shared `postgres_changes` channel syncs cross-device updates.
 - **PDF & CSV exports** — Generate formatted split-bill PDF statements (with optional receipt image) and export full expense and settlement history to CSV.
 - **Multi-currency & adaptive UI** — Supports INR (default), USD, EUR, GBP, JPY, AUD, and CAD; adapts from a bottom navigation bar on phones to a `NavigationRail` on wider screens (`>= 720 dp`) with system/light/dark themes.
-- **Android OTA updates** — Checks GitHub Releases for newer APKs and prompts in-app updates.
+- **Android split-ABI OTA updates** — Checks GitHub Releases for newer releases and automatically downloads the APK matching the device's supported CPU ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, or universal fallback).
 
 ## Tech Stack
 
 | Layer | Technology |
 | --- | --- |
-| Client | Flutter, Dart (`^3.5.4`), Provider, `fl_chart`, `pdf` / `printing`, `ota_update` |
+| Client | Flutter, Dart (`^3.5.4`), Provider, `fl_chart`, `pdf` / `printing`, `home_widget`, `ota_update` |
+| Native Widgets | Android `AppWidgetProvider` (Kotlin) & iOS WidgetKit extension (Swift) |
 | Backend | Supabase (Auth, PostgreSQL with RLS & RPCs, Realtime, Storage, Edge Functions) |
 | Receipt OCR | Google Gemini (`gemini-2.5-flash`) via `supabase/functions/scan-receipt` |
 | Spending Forecast | Python prediction service (`PredictionService`) |
@@ -56,15 +70,17 @@ Shaire is an open-source Flutter app backed by Supabase for managing shared expe
 ```text
 shaire/
 ├── lib/
-│   ├── database/          # Supabase table/RPC models & DAOs (expenses, groups, payments, etc.)
+│   ├── database/          # Supabase table/RPC models & DAOs (expenses, groups, group_events, payments, etc.)
 │   ├── models/            # Expense categories and ledger row models
-│   ├── providers/         # ChangeNotifier state (expenses, groups, friends, currency, analytics, predictions)
-│   ├── screens/           # App screens (home, groups, expenses, add expense, activity, profile, auth)
-│   ├── services/          # Split calculator, debt simplification, offline queue, cache, realtime, PDF/CSV export, OTA updates
+│   ├── providers/         # ChangeNotifier state (expenses, groups, events, friends, currency, analytics, predictions)
+│   ├── screens/           # App screens (home, groups, event details, expenses, add expense, widget settings, profile, auth)
+│   ├── services/          # Split calculator, debt simplification, offline queue, cache, realtime, deep links, widget sync, PDF/CSV export, OTA updates
 │   ├── theme/             # Light/dark palettes and semantic color tokens
-│   ├── widgets/           # Debt graph, receipt scanner, split controls, charts, notifications sheet
+│   ├── widgets/           # Quick access strip, debt graph, receipt scanner, split & calculator controls, charts, notifications sheet
 │   ├── main.dart
 │   └── widgetbook.dart    # Component showcase
+├── android/               # Android host + AddExpenseWidgetProvider & QuickFriendsWidgetProvider
+├── ios/ShaireWidgets/     # iOS WidgetKit extension
 ├── database/
 │   └── migrations/        # Ordered PostgreSQL migrations and RPC definitions
 ├── supabase/
@@ -110,13 +126,15 @@ Run the SQL migrations in `database/migrations/` in chronological order in your 
 3. `20261207_atomic_expense_save.sql`
 4. `20261208_safe_reset_and_write_rules.sql`
 5. `20261209_settlement_kind_and_balances.sql`
+6. `20261210_client_id_and_quick_tags.sql`
+7. `20261211_group_events.sql`
 
 Under **Authentication → URL Configuration**, add the mobile deep-link redirects:
 
 - `io.supabase.shaire://login-callback/`
 - `io.supabase.shaire://reset-password/`
 
-*(Optional, for instant cross-device sync)* Under **Database → Replication**, add the app tables (`expenses`, `expense_participants`, `payments`, `balances`, `groups`, `group_members`, `friendships`, `custom_friends`, `notifications`, `profiles`) to the `supabase_realtime` publication.
+*(Optional, for instant cross-device sync)* Under **Database → Replication**, add the app tables (`expenses`, `expense_participants`, `payments`, `balances`, `groups`, `group_members`, `group_events`, `group_event_members`, `friendships`, `custom_friends`, `notifications`, `profiles`) to the `supabase_realtime` publication.
 
 ### 4. Deploy the receipt-scanning Edge Function
 
@@ -144,6 +162,9 @@ flutter analyze
 
 # Launch the Widgetbook component catalog
 flutter run -t lib/widgetbook.dart
+
+# Build split-per-ABI release APKs for Android distribution / GitHub Releases
+flutter build apk --release --split-per-abi
 ```
 
 ## Contributing

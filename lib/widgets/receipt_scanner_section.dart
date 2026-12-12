@@ -189,11 +189,11 @@ class ReceiptScannerSection extends StatelessWidget {
                 ),
                 const Spacer(),
                 if (onBatchAssign != null)
-                  OutlinedButton.icon(
+                  FilledButton.tonalIcon(
                     icon: const Icon(Icons.people_outline, size: 15),
                     label: const Text('Batch Assign',
                         style: TextStyle(fontSize: 12)),
-                    style: OutlinedButton.styleFrom(
+                    style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6),

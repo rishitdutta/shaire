@@ -58,6 +58,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
   List<_ParticipantItem> _participants = [];
   List<Map<String, dynamic>> _editLogs = [];
   String _payerName = 'You';
+  String? _lastEditorName;
 
   @override
   void initState() {
@@ -81,6 +82,10 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
   Future<void> _loadExpenseDetails() async {
     setState(() => _loading = true);
     try {
+      ExpenseProvider? expenseProvider;
+      try {
+        expenseProvider = Provider.of<ExpenseProvider>(context, listen: false);
+      } catch (_) {}
       SupabaseClient? supabase;
       try {
         supabase = Supabase.instance.client;
@@ -89,81 +94,24 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
       final currentUserId = supabase?.auth.currentUser?.id;
       final List<_ParticipantItem> list = [];
 
-      // 1. Fetch registered participants from expense_participants
-      if (supabase != null) {
+      // 1. Fetch participants via ExpenseProvider (SECURITY DEFINER RPC with
+      // fixed .inFilter fallback so collaborators see all participant names).
+      if (supabase != null && expenseProvider != null) {
         try {
-          List<dynamic> parts;
-          try {
-            parts = await supabase
-                .from('expense_participants')
-                .select(
-                    'user_id, custom_friend_id, share_amount, paid_amount, settled')
-                .eq('expense_id', widget.expense.id);
-          } catch (_) {
-            parts = await supabase
-                .from('expense_participants')
-                .select('user_id, share_amount, paid_amount, settled')
-                .eq('expense_id', widget.expense.id);
-          }
-
-          final userIds = parts
-              .map((p) => p['user_id']?.toString())
-              .whereType<String>()
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
-          final cfIds = parts
-              .map((p) => p['custom_friend_id']?.toString())
-              .whereType<String>()
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
-
-          final Map<String, String> names = {};
-          if (userIds.isNotEmpty) {
-            try {
-              final profs = await supabase
-                  .from('profiles')
-                  .select('id, full_name, username')
-                  .filter('id', 'in', userIds);
-              for (var pr in profs) {
-                final fn = pr['full_name'] as String?;
-                final un = pr['username'] as String?;
-                names[pr['id'] as String] = (fn != null && fn.isNotEmpty)
-                    ? fn
-                    : (un != null && un.isNotEmpty ? un : 'User');
-              }
-            } catch (e) {
-              LoggerService.warning('Error fetching participant profiles: $e');
-            }
-          }
-
-          final Map<String, String> cfNames = {};
-          if (cfIds.isNotEmpty) {
-            try {
-              final cfs = await supabase
-                  .from('custom_friends')
-                  .select('id, name')
-                  .inFilter('id', cfIds);
-              for (final cf in cfs) {
-                cfNames[cf['id'].toString()] =
-                    (cf['name'] ?? 'Friend').toString();
-              }
-            } catch (_) {}
-          }
-
-          for (var p in parts) {
+          final rows =
+              await expenseProvider.fetchExpenseParticipants(widget.expense.id);
+          for (final p in rows) {
             final uid = p['user_id']?.toString();
             final cfId = p['custom_friend_id']?.toString();
             final effectiveId = (uid != null && uid.isNotEmpty) ? uid : cfId;
             if (effectiveId == null || effectiveId.isEmpty) continue;
             final isYou = uid != null && uid == currentUserId;
-            final isCustom = uid == null && cfId != null;
+            final isCustom = p['is_custom'] == true ||
+                (uid == null && cfId != null && cfId.isNotEmpty);
+            final display = p['display_name']?.toString().trim();
             final name = isYou
                 ? 'You'
-                : (isCustom
-                    ? (cfNames[cfId] ?? 'Friend')
-                    : (names[effectiveId] ?? 'Friend'));
+                : (display != null && display.isNotEmpty ? display : 'Friend');
             list.add(_ParticipantItem(
               id: effectiveId,
               name: name,
@@ -177,7 +125,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
           LoggerService.warning('Error fetching expense_participants: $e');
         }
 
-        // 2. Fetch custom friend participants
+        // 2. Fetch local offline custom friend participants (pre-sync fallback)
         try {
           if (currentUserId != null) {
             final customFriends = await supabase
@@ -189,7 +137,6 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
 
             for (var cf in (customFriends as List<dynamic>)) {
               final cfId = cf['id'].toString();
-              // Prevent duplicate participant if already in list
               if (list.any((p) => p.id == cfId)) continue;
 
               final expenses =
@@ -210,9 +157,6 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                       ? widget.expense.totalAmount
                       : 0.0;
                 } else {
-                  // Legacy fallback: if you paid or list already has a payer, friend paid 0.
-                  // Only if nobody has been marked as payer yet and paidByYou is false,
-                  // mark this friend as payer once.
                   if (paidByYou || hasPayer) {
                     paidAmount = 0.0;
                   } else {
@@ -268,10 +212,34 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
         computedPayerName = '${payers.length} people';
       }
 
-      final logs = await ActivityLogService.fetchLogsForExpense(widget.expense.id);
+      List<Map<String, dynamic>> logs = const [];
+      String? lastEditorName;
+      try {
+        logs = expenseProvider != null
+            ? await expenseProvider
+                .fetchExpenseEditLogsWithActors(widget.expense.id)
+            : await ActivityLogService.fetchLogsForExpense(widget.expense.id);
+        final editorId = widget.expense.updatedBy;
+        if (expenseProvider != null &&
+            editorId != null &&
+            editorId.isNotEmpty &&
+            (editorId != widget.expense.createdBy ||
+                widget.expense.updatedAt
+                        .difference(widget.expense.createdAt)
+                        .inSeconds
+                        .abs() >
+                    5)) {
+          lastEditorName =
+              await expenseProvider.resolveProfileDisplayName(editorId);
+        }
+      } catch (e) {
+        LoggerService.warning('Error resolving expense edit logs: $e');
+      }
+
       if (mounted) {
         setState(() {
           _editLogs = logs;
+          _lastEditorName = lastEditorName;
           _participants = list;
           _payerName = computedPayerName;
           _loading = false;
@@ -572,17 +540,24 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                 padding: const EdgeInsets.all(20.0),
                 child: Column(
                   children: [
-                    CircleAvatar(
-                      radius: 30,
-                      backgroundColor: colorScheme.primaryContainer,
-                      child: Icon(
-                        widget.expense.isSettlement
-                            ? Icons.handshake
-                            : _getCategoryIcon(widget.expense.categoryName),
-                        size: 32,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                    ),
+                    Builder(builder: (context) {
+                      final catColors = AppPalette.categoryColors(
+                        context,
+                        widget.expense.categoryName,
+                        isSettlement: widget.expense.isSettlement,
+                      );
+                      return CircleAvatar(
+                        radius: 30,
+                        backgroundColor: catColors.background,
+                        child: Icon(
+                          widget.expense.isSettlement
+                              ? Icons.handshake
+                              : _getCategoryIcon(widget.expense.categoryName),
+                          size: 32,
+                          color: catColors.foreground,
+                        ),
+                      );
+                    }),
                     const SizedBox(height: 12),
                     Text(
                       title,
@@ -644,6 +619,12 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                         if (widget.expense.groupId != null &&
                             !widget.expense.isSettlement)
                           _buildEventActionChip(context),
+                        if (_lastEditorName != null)
+                          Chip(
+                            avatar: const Icon(Icons.edit_note, size: 16),
+                            label: Text('Edited by $_lastEditorName'),
+                            visualDensity: VisualDensity.compact,
+                          ),
                       ],
                     ),
                   ],
@@ -698,23 +679,29 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
 
                           return Row(
                             children: [
-                              CircleAvatar(
-                                radius: 18,
-                                backgroundColor: isPayer
-                                    ? colorScheme.primaryContainer
-                                    : colorScheme.surfaceContainerHighest,
-                                child: Text(
-                                  p.name.isNotEmpty
-                                      ? p.name[0].toUpperCase()
-                                      : '?',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: isPayer
-                                        ? colorScheme.onPrimaryContainer
-                                        : colorScheme.onSurfaceVariant,
+                              Builder(builder: (context) {
+                                final avatar = AppPalette.avatarColors(
+                                  context,
+                                  p.isYou ? 'you' : p.id,
+                                );
+                                return CircleAvatar(
+                                  radius: 18,
+                                  backgroundColor: isPayer
+                                      ? colorScheme.primaryContainer
+                                      : avatar.background,
+                                  child: Text(
+                                    p.name.isNotEmpty
+                                        ? p.name[0].toUpperCase()
+                                        : '?',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: isPayer
+                                          ? colorScheme.onPrimaryContainer
+                                          : avatar.foreground,
+                                    ),
                                   ),
-                                ),
-                              ),
+                                );
+                              }),
                               const SizedBox(width: 12),
                               Expanded(
                                 child: Column(
@@ -896,7 +883,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
             ],
 
             // Action Button: Download Split PDF
-            OutlinedButton.icon(
+            FilledButton.tonalIcon(
               icon: _isDownloadingPdf
                   ? const SizedBox(
                       width: 18,
@@ -907,7 +894,7 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
               label: Text(_isDownloadingPdf
                   ? 'Generating PDF...'
                   : 'Download Split PDF'),
-              style: OutlinedButton.styleFrom(
+              style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -937,12 +924,12 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                         leading: const Icon(Icons.history, size: 18),
                         title: Text(log['summary']?.toString() ?? 'Updated'),
                         subtitle: Text(
-                          DateFormat('MMM d, yyyy · h:mm a').format(
+                          '${(log['actor_name']?.toString().isNotEmpty == true) ? '${log['actor_name']} · ' : ''}${DateFormat('MMM d, yyyy · h:mm a').format(
                             (DateTime.tryParse(
                                         log['created_at']?.toString() ?? '') ??
                                     DateTime.now())
                                 .toLocal(),
-                          ),
+                          )}',
                           style: theme.textTheme.bodySmall,
                         ),
                       ),

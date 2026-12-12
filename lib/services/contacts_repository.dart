@@ -8,31 +8,45 @@ class GroupMemberContact {
     required this.name,
     this.username,
     this.avatarUrl,
+    this.isCustom = false,
   });
 
   final String userId;
   final String name;
   final String? username;
   final String? avatarUrl;
+  final bool isCustom;
 
-  /// Reads one `group_members` row joined with its profile. Returns null for
-  /// rows with no user, or for [excludeUserId] (the signed-in user).
+  /// Reads one `group_members` row joined with its profile or custom_friends.
+  /// Returns null for [excludeUserId] (the signed-in user).
   static GroupMemberContact? fromRow(Map<String, dynamic> row,
       {String? excludeUserId}) {
-    final uid = row['user_id']?.toString();
+    final rawUid = row['user_id']?.toString();
+    final rawCfId = row['custom_friend_id']?.toString();
+    final uid = (rawUid != null && rawUid.isNotEmpty) ? rawUid : rawCfId;
     if (uid == null || uid.isEmpty || uid == excludeUserId) return null;
     final profile = row['profiles'] is Map
         ? Map<String, dynamic>.from(row['profiles'] as Map)
         : const <String, dynamic>{};
+    final cf = row['custom_friends'] is Map
+        ? Map<String, dynamic>.from(row['custom_friends'] as Map)
+        : const <String, dynamic>{};
     final fullName = (profile['full_name'] as String?)?.trim();
     final username = profile['username'] as String?;
+    final cfName = (cf['name'] as String?)?.trim();
+    final isCustom = row['is_custom'] == true ||
+        (rawCfId != null && rawCfId.isNotEmpty) ||
+        (username != null && username.startsWith('custom_'));
     return GroupMemberContact(
       userId: uid,
-      name: (fullName != null && fullName.isNotEmpty)
-          ? fullName
-          : (username ?? 'Member'),
-      username: username,
-      avatarUrl: profile['avatar_url'] as String?,
+      name: (cfName != null && cfName.isNotEmpty)
+          ? cfName
+          : ((fullName != null && fullName.isNotEmpty)
+              ? fullName
+              : (username ?? 'Member')),
+      username: isCustom ? null : username,
+      avatarUrl: isCustom ? null : profile['avatar_url'] as String?,
+      isCustom: isCustom,
     );
   }
 }
@@ -64,10 +78,52 @@ class ContactsRepository {
 
   Future<List<GroupMemberContact>> groupMembers(int groupId,
       {String? excludeUserId}) async {
-    final rows = await _client
-        .from('group_members')
-        .select('user_id, profiles:user_id(username, full_name, avatar_url)')
-        .eq('group_id', groupId);
+    try {
+      final rpcRes = await _client.rpc(
+        'get_group_members_with_names',
+        params: {'p_group_id': groupId},
+      );
+      if (rpcRes is List) {
+        return [
+          for (final r in rpcRes.whereType<Map>())
+            if ((r['user_id']?.toString() ?? '').isNotEmpty &&
+                r['user_id']?.toString() != excludeUserId)
+              GroupMemberContact(
+                userId: r['user_id'].toString(),
+                name: (r['full_name']?.toString().trim().isNotEmpty == true)
+                    ? r['full_name'].toString().trim()
+                    : (r['username']?.toString() ?? 'Member'),
+                username: r['is_custom'] == true
+                    ? null
+                    : r['username']?.toString(),
+                avatarUrl: r['is_custom'] == true
+                    ? null
+                    : r['avatar_url']?.toString(),
+                isCustom: r['is_custom'] == true,
+              ),
+        ];
+      }
+    } on PostgrestException catch (e) {
+      final msg = e.message.toLowerCase();
+      final missing = e.code == 'PGRST202' ||
+          e.code == '42883' ||
+          msg.contains('get_group_members_with_names');
+      if (!missing) rethrow;
+    }
+
+    List<dynamic> rows;
+    try {
+      rows = await _client
+          .from('group_members')
+          .select(
+              'user_id, custom_friend_id, profiles:user_id(username, full_name, avatar_url), custom_friends:custom_friend_id(name)')
+          .eq('group_id', groupId);
+    } catch (_) {
+      rows = await _client
+          .from('group_members')
+          .select('user_id, profiles:user_id(username, full_name, avatar_url)')
+          .eq('group_id', groupId);
+    }
     return [
       for (final r in rows)
         if (GroupMemberContact.fromRow(Map<String, dynamic>.from(r),

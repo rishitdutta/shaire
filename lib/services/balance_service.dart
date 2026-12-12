@@ -59,10 +59,17 @@ class BalanceService {
     return _nets;
   }
 
+  /// Clears any cached or in-flight balance coalescing window so the next
+  /// `fetch(force: true)` immediately queries the latest balances after a write.
+  void invalidate() {
+    _fetchStartedAt = null;
+    DataCache.instance.invalidate(cacheKey);
+  }
+
   void reset() {
     _nets = {};
-    _fetchStartedAt = null;
     _rpcAvailable = true;
+    invalidate();
   }
 
   /// False once the database says `get_counterparty_balances` is missing,

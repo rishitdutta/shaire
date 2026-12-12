@@ -615,12 +615,18 @@ class _HomeScreenState extends State<HomeScreen>
                     });
                   },
                 ),
-              CircleAvatar(
-                radius: 20,
-                backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                child: Icon(icon,
-                    color: Theme.of(context).colorScheme.onPrimaryContainer),
-              ),
+              Builder(builder: (context) {
+                final badge = AppPalette.categoryColors(
+                  context,
+                  expense.categoryName,
+                  isSettlement: expense.isSettlement,
+                );
+                return CircleAvatar(
+                  radius: 20,
+                  backgroundColor: badge.background,
+                  child: Icon(icon, color: badge.foreground),
+                );
+              }),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -786,25 +792,16 @@ class _HomeScreenState extends State<HomeScreen>
         .toList();
     final positive = netBalance >= 0;
 
-    final List<Color> gradientColors = isDark
-        ? const [Color(0xFF2B4D20), Color(0xFF3E6F2D)]
-        : [theme.colorScheme.primaryContainer, theme.colorScheme.primary];
-    final Color primaryText =
-        isDark ? Colors.white : const Color(0xFF14351D);
-    final Color secondaryText =
-        isDark ? const Color(0xFFD6EBD0) : const Color(0xFF1F4B2A);
-    final Color innerPillBg = isDark
-        ? Colors.black.withValues(alpha: 0.22)
-        : Colors.white.withValues(alpha: 0.48);
-    final Color circleBg = isDark
-        ? Colors.white.withValues(alpha: 0.14)
-        : Colors.white.withValues(alpha: 0.85);
-    final Color getColor = isDark
-        ? const Color(0xFFBBE3A3)
-        : AppSemanticColors.positive(context);
-    final Color oweColor = isDark
-        ? const Color(0xFFFFB4AB)
-        : AppSemanticColors.negative(context);
+    final List<Color> gradientColors = [
+      AppTheme.accentColor,
+      AppTheme.primaryColor,
+    ];
+    const Color primaryText = Color(0xFF14351D);
+    const Color secondaryText = Color(0xFF1F4B2A);
+    final Color innerPillBg = Colors.black.withValues(alpha: 0.05);
+    final Color circleBg = Colors.white.withValues(alpha: 0.72);
+    const Color getColor = Color(0xFF2E5C14);
+    const Color oweColor = Color(0xFF9B2C24);
 
     return SlideTransition(
       position: Tween<Offset>(

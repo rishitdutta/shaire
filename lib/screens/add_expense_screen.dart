@@ -20,7 +20,9 @@ import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../providers/user_provider.dart';
 import '../services/amount_calculator.dart';
+import '../services/balance_service.dart';
 import '../services/bill_service.dart';
+import '../services/data_cache.dart';
 import '../services/expense_draft_service.dart';
 import '../services/custom_friend_identity.dart';
 import '../services/expense_write_service.dart';
@@ -105,6 +107,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
   // Friends & Groups data
   var _availableContacts = <Map<String, dynamic>>[];
+  final Map<String, Map<String, dynamic>> _extraGroupContacts = {};
   final List<Map<String, dynamic>> _selectedContactsData = [];
   int? _activeGroupId;
   String? _activeGroupName;
@@ -697,24 +700,35 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         });
       }
 
-      if (widget.editingExpense != null) return;
-
       if (members.isNotEmpty) {
-        int added = 0;
+        final memberMaps = <Map<String, dynamic>>[];
         for (final m in members) {
           if (m.userId == currentUserId) continue;
-          _addSelectedContact({
+          final map = {
             'id': m.userId,
             'name': m.displayName,
             'username': m.username,
             'avatar_url': m.avatarUrl,
             'is_custom': m.isCustom,
             'isGroup': false,
-          });
-          added++;
+          };
+          memberMaps.add(map);
+          _extraGroupContacts[m.userId] = map;
         }
-        if (mounted) {
-          setState(() => _groupMemberPrefillCount = added);
+        _mergeExtraContactsIntoAvailable();
+
+        // Keep existing split participants when editing unless none were passed.
+        if (widget.editingExpense == null ||
+            (widget.initialParticipants?.isEmpty ?? true &&
+                _selectedContactsData.isEmpty)) {
+          int added = 0;
+          for (final map in memberMaps) {
+            _addSelectedContact(map);
+            added++;
+          }
+          if (mounted && widget.editingExpense == null) {
+            setState(() => _groupMemberPrefillCount = added);
+          }
         }
       } else {
         await _selectGroupMembers(
@@ -730,6 +744,23 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         _activeGroupName ?? 'Group',
         isPrefill: true,
       );
+    }
+  }
+
+  void _mergeExtraContactsIntoAvailable() {
+    if (_extraGroupContacts.isEmpty) return;
+    final existingIds = _availableContacts
+        .where((c) => c['isGroup'] != true)
+        .map((c) => c['id']?.toString())
+        .whereType<String>()
+        .toSet();
+    final missing = _extraGroupContacts.values
+        .where((c) => !existingIds.contains(c['id']?.toString()))
+        .toList();
+    if (missing.isNotEmpty && mounted) {
+      setState(() {
+        _availableContacts = [...missing, ..._availableContacts];
+      });
     }
   }
 
@@ -775,16 +806,19 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
               int added = 0;
               for (final m in ev.members) {
                 if (m.userId == currentUserId) continue;
-                _addSelectedContact({
+                final map = {
                   'id': m.userId,
                   'name': m.displayName,
                   'username': m.username,
                   'avatar_url': m.avatarUrl,
                   'is_custom': m.isCustom,
                   'isGroup': false,
-                });
+                };
+                _extraGroupContacts[m.userId] = map;
+                _addSelectedContact(map);
                 added++;
               }
+              _mergeExtraContactsIntoAvailable();
               if (isPrefill && mounted) {
                 setState(() => _groupMemberPrefillCount = added);
               }
@@ -800,19 +834,30 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           await _contacts.groupMembers(groupId, excludeUserId: currentUserId);
 
       if (!mounted) return;
+      final bool shouldSelectMembers = !isPrefill ||
+          groupChanged ||
+          widget.editingExpense == null ||
+          (_selectedContactsData.isEmpty &&
+              (widget.initialParticipants?.isEmpty ?? true));
+
       int added = 0;
       for (final m in members) {
-        _addSelectedContact({
+        final map = {
           'id': m.userId,
           'name': m.name,
           'username': m.username,
           'avatar_url': m.avatarUrl,
-          'is_custom': false,
+          'is_custom': m.isCustom,
           'isGroup': false,
-        });
-        added++;
+        };
+        _extraGroupContacts[m.userId] = map;
+        if (shouldSelectMembers) {
+          _addSelectedContact(map);
+          added++;
+        }
       }
-      if (isPrefill && mounted) {
+      _mergeExtraContactsIntoAvailable();
+      if (isPrefill && mounted && widget.editingExpense == null) {
         setState(() {
           _groupMemberPrefillCount = added;
         });
@@ -829,13 +874,29 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     _selectedCategory = exp.categoryName;
     if (exp.groupId != null) {
       _activeGroupId = exp.groupId;
+      if (_activeGroupName == null) {
+        try {
+          final gp = Provider.of<GroupProvider>(context, listen: false);
+          final g = gp.groups.where((row) => row['id'] == exp.groupId).firstOrNull;
+          _activeGroupName = g?['name']?.toString() ?? 'Group';
+        } catch (_) {
+          _activeGroupName = 'Group';
+        }
+      }
     }
     if (exp.eventId != null) {
       _activeEventId = exp.eventId;
       _activeEventName = widget.eventName;
-      if (exp.groupId != null) {
+      if (exp.groupId != null && widget.eventId == null) {
         _prefillEventMembers(exp.eventId!, exp.groupId!);
       }
+    } else if (exp.groupId != null && widget.groupId == null) {
+      _selectGroupMembers(
+        exp.groupId!,
+        _activeGroupName ?? 'Group',
+        isPrefill: true,
+        checkLiveEvent: false,
+      );
     }
     if (exp.splitType == 'manual' || exp.splitType == 'exact') {
       _splitType = SplitType.manual;
@@ -848,11 +909,58 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       _tabController.index = 0;
     }
 
+    final initial = widget.initialParticipants;
+    if (initial != null && initial.isNotEmpty) {
+      _applyEditParticipants(exp, initial);
+    } else {
+      // Load participants from provider if edited without pre-loaded rows.
+      Future.microtask(() async {
+        if (!mounted) return;
+        try {
+          final fetched = await Provider.of<ExpenseProvider>(
+            context,
+            listen: false,
+          ).fetchExpenseParticipants(exp.id);
+          if (!mounted || fetched.isEmpty) return;
+          final currentUid = _supabase.auth.currentUser?.id;
+          final normalized = [
+            for (final p in fetched)
+              {
+                'id': (p['user_id']?.toString().isNotEmpty == true)
+                    ? p['user_id'].toString()
+                    : p['custom_friend_id']?.toString(),
+                'name': p['display_name'] ?? 'Friend',
+                'is_you': p['user_id']?.toString() == currentUid,
+                'is_custom': p['is_custom'] == true,
+                'share_amount': (p['share_amount'] as num?)?.toDouble() ?? 0.0,
+                'paid_amount': (p['paid_amount'] as num?)?.toDouble() ?? 0.0,
+              },
+          ];
+          setState(() => _applyEditParticipants(exp, normalized));
+        } catch (e) {
+          LoggerService.warning('Edit participant fetch failed: $e');
+        }
+      });
+    }
+
+    ExpenseDraftService.loadBillEntriesForExpense(exp.id).then((entries) {
+      if (!mounted || entries.isEmpty) return;
+      setState(() {
+        _billEntries
+          ..clear()
+          ..addAll(entries);
+      });
+    });
+  }
+
+  void _applyEditParticipants(
+      Expense exp, List<Map<String, dynamic>> participantRows) {
     final List<Map<String, dynamic>> payers = [];
     final currentUid = _supabase.auth.currentUser?.id;
 
-    for (final p in widget.initialParticipants ?? const []) {
+    for (final p in participantRows) {
       final rawId = p['id']?.toString() ?? '';
+      if (rawId.isEmpty) continue;
       final isYou = p['is_you'] == true ||
           (currentUid != null && rawId == currentUid) ||
           rawId == 'you';
@@ -879,8 +987,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       }
 
       _addSelectedContact({
-        'id': p['id'],
-        'name': p['name'],
+        'id': rawId,
+        'name': p['name'] ?? 'Friend',
         'is_custom': p['is_custom'] == true,
         'isGroup': false,
       });
@@ -903,15 +1011,6 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         _payerAmounts[py['id'] as String] = py['paid'] as double;
       }
     }
-
-    ExpenseDraftService.loadBillEntriesForExpense(exp.id).then((entries) {
-      if (!mounted || entries.isEmpty) return;
-      setState(() {
-        _billEntries
-          ..clear()
-          ..addAll(entries);
-      });
-    });
   }
 
   void _addSelectedContact(Map<String, dynamic> contact) {
@@ -998,6 +1097,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       };
     }).toList();
 
+    for (final entry in _extraGroupContacts.entries) {
+      contactMap.putIfAbsent(entry.key, () => entry.value);
+    }
+
     final allFriends = contactMap.values.toList();
     _availableContacts = [...allFriends, ...groups];
   }
@@ -1074,6 +1177,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           'isGroup': true,
         };
       }).toList();
+
+      for (final entry in _extraGroupContacts.entries) {
+        contactMap.putIfAbsent(entry.key, () => entry.value);
+      }
 
       final allFriends = contactMap.values.toList();
 
@@ -1862,47 +1969,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                 ),
               ],
             ),
-            if (_isDateOutsideActiveEvent()) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(Icons.info_outline,
-                      size: 14, color: AppSemanticColors.warning(context)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'This date is outside ${_activeEvent!.name}\'s dates',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: AppSemanticColors.warning(context),
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
           ],
         ),
       ),
     );
-  }
-
-  bool _isDateOutsideActiveEvent() {
-    final ev = _activeEvent;
-    if (ev == null) return false;
-    if (ev.startDate == null && ev.endDate == null) return false;
-    final d = DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
-    if (ev.startDate != null) {
-      final s = DateTime(
-          ev.startDate!.year, ev.startDate!.month, ev.startDate!.day);
-      if (d.isBefore(s)) return true;
-    }
-    if (ev.endDate != null) {
-      final e =
-          DateTime(ev.endDate!.year, ev.endDate!.month, ev.endDate!.day);
-      if (d.isAfter(e)) return true;
-    }
-    return false;
   }
 
   Widget _buildBottomButton() {
@@ -2893,6 +2963,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
       // Keep the loader up until the previous screen's data is current.
       try {
+        BalanceService.instance.invalidate();
+        DataCache.instance.invalidate('expenses');
+        DataCache.instance.invalidate('overall_balances');
         if (_activeEventId != null && mounted) {
           Provider.of<EventProvider>(context, listen: false)
               .invalidateEvent(_activeEventId!, groupId: _activeGroupId);

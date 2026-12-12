@@ -8,6 +8,7 @@ import '../database/payment.dart';
 import '../providers/currency_provider.dart';
 import '../services/balance_service.dart';
 import '../services/data_cache.dart';
+import '../services/expense_write_service.dart';
 import '../services/money.dart';
 import '../services/local_friend_data_upload.dart';
 import '../services/logger_service.dart';
@@ -145,12 +146,20 @@ class FriendProvider with ChangeNotifier {
       final Set<String> acceptedFriendIdSet = friendIds.toSet();
       List<Map<String, dynamic>> customFriends = [];
       try {
-        final customRes = await _supabase
-            .from('custom_friends')
-            .select('id, name, linked_user_id')
-            .eq('user_id', currentUserId!);
+        List<dynamic> customRes;
+        try {
+          customRes = await _supabase
+              .from('custom_friends')
+              .select('id, name, linked_user_id, shared_source_id')
+              .eq('user_id', currentUserId!);
+        } on PostgrestException catch (_) {
+          customRes = await _supabase
+              .from('custom_friends')
+              .select('id, name, linked_user_id')
+              .eq('user_id', currentUserId!);
+        }
 
-        for (final c in (customRes as List)) {
+        for (final c in customRes) {
           final cfId = c['id'].toString();
           final linkedId = c['linked_user_id']?.toString();
 
@@ -175,6 +184,7 @@ class FriendProvider with ChangeNotifier {
             'linked_user_id': null,
             'pending_link_user_id': isPendingLink ? linkedId : null,
             'link_pending': isPendingLink,
+            'shared_source_id': c['shared_source_id']?.toString(),
           });
         }
       } catch (e) {
@@ -336,6 +346,49 @@ class FriendProvider with ChangeNotifier {
     return null;
   }
 
+  Future<void> _sendFriendRequestById(String targetUserId) async {
+    if (targetUserId == currentUserId) {
+      throw Exception("You cannot send a friend request to yourself.");
+    }
+
+    // 2. Check if friendship already exists (any status)
+    final existingList = await _supabase
+        .from('friendships')
+        .select('id, status')
+        .or('and(user_id_1.eq.$currentUserId,user_id_2.eq.$targetUserId),and(user_id_1.eq.$targetUserId,user_id_2.eq.$currentUserId)')
+        .limit(1);
+    final existingFriendship =
+        existingList.isNotEmpty ? existingList.first : null;
+
+    if (existingFriendship != null) {
+      if (existingFriendship['status'] == 'accepted') {
+        throw Exception("You are already friends with this user.");
+      } else if (existingFriendship['status'] == 'pending') {
+        throw Exception("A friend request already exists with this user.");
+      }
+      // Potentially handle 'rejected' case if needed (e.g., allow resending after a while)
+    }
+
+    // 3. Insert new friendship request
+    await _supabase.from('friendships').insert({
+      'user_id_1': currentUserId,
+      'user_id_2': targetUserId,
+      'status': 'pending',
+    });
+    final senderName =
+        app_notif.NotificationService.currentUserDisplayName(_supabase);
+    await app_notif.NotificationService().notifyUsersBatch(
+      recipientUserIds: [targetUserId],
+      type: 'friend_request',
+      relatedEntityType: 'friendship',
+      contentBuilder: (_) => '$senderName sent you a friend request',
+    );
+
+    // 4. Refresh data
+    await fetchFriendsAndRequests(
+        force: true); // This handles loading state and notifyListeners
+  }
+
   Future<void> sendFriendRequest(String usernameOrEmail) async {
     if (currentUserId == null) throw Exception("Not logged in");
     if (usernameOrEmail.trim().isEmpty) {
@@ -351,54 +404,99 @@ class FriendProvider with ChangeNotifier {
       if (targetUser == null) {
         throw Exception("User not found.");
       }
-      final targetUserId = targetUser['id'] as String;
-
-      if (targetUserId == currentUserId) {
-        throw Exception("You cannot send a friend request to yourself.");
-      }
-
-      // 2. Check if friendship already exists (any status)
-      final existingList = await _supabase
-          .from('friendships')
-          .select('id, status')
-          .or('and(user_id_1.eq.$currentUserId,user_id_2.eq.$targetUserId),and(user_id_1.eq.$targetUserId,user_id_2.eq.$currentUserId)')
-          .limit(1);
-      final existingFriendship =
-          existingList.isNotEmpty ? existingList.first : null;
-
-      if (existingFriendship != null) {
-        if (existingFriendship['status'] == 'accepted') {
-          throw Exception("You are already friends with this user.");
-        } else if (existingFriendship['status'] == 'pending') {
-          throw Exception("A friend request already exists with this user.");
-        }
-        // Potentially handle 'rejected' case if needed (e.g., allow resending after a while)
-      }
-
-      // 3. Insert new friendship request
-      await _supabase.from('friendships').insert({
-        'user_id_1': currentUserId,
-        'user_id_2': targetUserId,
-        'status': 'pending',
-      });
-      final senderName =
-          app_notif.NotificationService.currentUserDisplayName(_supabase);
-      await app_notif.NotificationService().notifyUsersBatch(
-        recipientUserIds: [targetUserId],
-        type: 'friend_request',
-        relatedEntityType: 'friendship',
-        contentBuilder: (_) => '$senderName sent you a friend request',
-      );
-
-      // 4. Refresh data
-      await fetchFriendsAndRequests(
-          force: true); // This handles loading state and notifyListeners
+      await _sendFriendRequestById(targetUser['id'] as String);
     } catch (e) {
       LoggerService.error("Error sending friend request", e);
       _isLoading = false; // Ensure loading is reset on error
       notifyListeners();
       rethrow; // Re-throw the exception to be caught in the UI
     }
+  }
+
+  /// Sends a friend request directly by [targetUserId] (e.g. from a group
+  /// or event member list without typing a username/email).
+  Future<void> sendFriendRequestToUser(String targetUserId) async {
+    if (currentUserId == null) throw Exception("Not logged in");
+    if (targetUserId.trim().isEmpty) {
+      throw Exception("Invalid user ID.");
+    }
+
+    _isLoading = true;
+    notifyListeners();
+
+    try {
+      await _sendFriendRequestById(targetUserId.trim());
+    } catch (e) {
+      LoggerService.error("Error sending friend request by ID", e);
+      _isLoading = false;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// Adopts a name-only friend from a shared group/event into the signed-in
+  /// user's own friends list (`custom_friends.shared_source_id`), preserving
+  /// history/balances across both views.
+  Future<Map<String, dynamic>> adoptGroupCustomFriend({
+    required int groupId,
+    required String customFriendId,
+    required String name,
+  }) async {
+    final uid = currentUserId;
+    if (uid == null) throw Exception("Not logged in");
+
+    Map<String, dynamic> created;
+    try {
+      final rpcRes = await _supabase.rpc(
+        'adopt_group_custom_friend',
+        params: {
+          'p_group_id': groupId,
+          'p_custom_friend_id': customFriendId,
+        },
+      );
+      created = Map<String, dynamic>.from(rpcRes as Map);
+    } on PostgrestException catch (e) {
+      if (!ExpenseWriteService.isMissingRpc(e, 'adopt_group_custom_friend')) {
+        rethrow;
+      }
+      final trimmed = name.trim().isEmpty ? 'Friend' : name.trim();
+      try {
+        final existing = await _supabase
+            .from('custom_friends')
+            .select()
+            .eq('user_id', uid)
+            .eq('shared_source_id', customFriendId)
+            .maybeSingle();
+        if (existing != null) {
+          created = Map<String, dynamic>.from(existing);
+        } else {
+          final inserted = await _supabase
+              .from('custom_friends')
+              .insert({
+                'user_id': uid,
+                'name': trimmed,
+                'shared_source_id': customFriendId,
+              })
+              .select()
+              .single();
+          created = Map<String, dynamic>.from(inserted);
+        }
+      } on PostgrestException catch (_) {
+        // Pre-migration fallback without shared_source_id column.
+        final inserted = await _supabase
+            .from('custom_friends')
+            .insert({'user_id': uid, 'name': trimmed})
+            .select()
+            .single();
+        created = Map<String, dynamic>.from(inserted);
+      }
+    }
+
+    BalanceService.instance.invalidate();
+    DataCache.instance.invalidate('overall_balances');
+    DataCache.instance.invalidate(_cacheKey);
+    await fetchFriendsAndRequests(force: true);
+    return created;
   }
 
   Future<void> respondToFriendRequest(int friendshipId, bool accept) async {
@@ -761,11 +859,20 @@ class FriendProvider with ChangeNotifier {
 
     if (profile == null) {
       try {
-        final customRes = await _supabase
-            .from('custom_friends')
-            .select('id, name, linked_user_id')
-            .eq('id', friendId)
-            .maybeSingle();
+        Map<String, dynamic>? customRes;
+        try {
+          customRes = await _supabase
+              .from('custom_friends')
+              .select('id, name, linked_user_id, shared_source_id')
+              .eq('id', friendId)
+              .maybeSingle();
+        } on PostgrestException catch (_) {
+          customRes = await _supabase
+              .from('custom_friends')
+              .select('id, name, linked_user_id')
+              .eq('id', friendId)
+              .maybeSingle();
+        }
         if (customRes != null) {
           profile = {
             'id': customRes['id'].toString(),
@@ -774,6 +881,7 @@ class FriendProvider with ChangeNotifier {
             'avatar_url': null,
             'is_custom': true,
             'linked_user_id': customRes['linked_user_id']?.toString(),
+            'shared_source_id': customRes['shared_source_id']?.toString(),
           };
         }
       } catch (e) {
@@ -1194,17 +1302,30 @@ class FriendProvider with ChangeNotifier {
         LoggerService.warning('Error fetching payments between users: $e');
       }
     } else {
-      // Unlinked custom friend: combine online custom_friend_id participations + local cache
+      // Unlinked custom friend: include custom_friend_id rows, shadow-profile
+      // user_id rows (created in shared groups/events), and any adopted
+      // shared_source_id alias, plus local offline cache fallback.
       final Set<int> seenOnlineIds = {};
+      final String? sharedSourceId = profile?['shared_source_id']?.toString();
+      final List<String> customTargetIds = {
+        friendIdStr,
+        if (sharedSourceId != null && sharedSourceId.isNotEmpty)
+          sharedSourceId,
+      }.toList();
+      final String orFilter = customTargetIds
+          .expand((id) => ['custom_friend_id.eq.$id', 'user_id.eq.$id'])
+          .join(',');
       try {
         final cfPartRows = await _supabase
             .from('expense_participants')
             .select('expense_id, share_amount, paid_amount')
-            .eq('custom_friend_id', friendIdStr);
-        final cfByExp = <int, Map<String, dynamic>>{
-          for (final r in cfPartRows)
-            (r['expense_id'] as num).toInt(): Map<String, dynamic>.from(r),
-        };
+            .or(orFilter);
+        final cfByExp = <int, Map<String, dynamic>>{};
+        for (final r in cfPartRows) {
+          final eid = (r['expense_id'] as num).toInt();
+          // Avoid double counting if both rows somehow exist on the same expense.
+          cfByExp.putIfAbsent(eid, () => Map<String, dynamic>.from(r));
+        }
         if (cfByExp.isNotEmpty) {
           final expIds = cfByExp.keys.toList();
           final myPartRows = await _supabase
@@ -1388,6 +1509,7 @@ class FriendProvider with ChangeNotifier {
         'expenses',
         'expense_participants',
       }.contains(table)) {
+        BalanceService.instance.invalidate();
         fetchFriendsAndRequests(force: true);
       }
     });

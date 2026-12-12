@@ -40,6 +40,120 @@ class AppSemanticColors {
           : const Color(0xFFFFCF68);
 }
 
+typedef PalettePair = ({Color background, Color foreground});
+
+/// Multi-hue deterministic palettes for profile avatars and expense categories
+/// so lists, breakdowns, and group avatars aren't monotone green.
+class AppPalette {
+  const AppPalette._();
+
+  static const List<PalettePair> _lightAvatars = [
+    (background: Color(0xFFDCEEFB), foreground: Color(0xFF0E4A7B)), // Cobalt
+    (background: Color(0xFFFDE2D8), foreground: Color(0xFF8C2D19)), // Coral
+    (background: Color(0xFFEBDDF8), foreground: Color(0xFF522582)), // Plum
+    (background: Color(0xFFD6F2EB), foreground: Color(0xFF0D594B)), // Teal
+    (background: Color(0xFFFAECD1), foreground: Color(0xFF784908)), // Amber
+    (background: Color(0xFFFADCE8), foreground: Color(0xFF851C4C)), // Rose
+    (background: Color(0xFFDFE2FB), foreground: Color(0xFF283593)), // Indigo
+    (background: Color(0xFFDFF2D8), foreground: Color(0xFF265C1A)), // Sage
+    (background: Color(0xFFD6F0F5), foreground: Color(0xFF0A5564)), // Cyan
+    (background: Color(0xFFF6E3CE), foreground: Color(0xFF703B0E)), // Terracotta
+  ];
+
+  static const List<PalettePair> _darkAvatars = [
+    (background: Color(0xFF1B3A54), foreground: Color(0xFF9AD1FA)), // Cobalt
+    (background: Color(0xFF4F241A), foreground: Color(0xFFFFB5A0)), // Coral
+    (background: Color(0xFF3A2352), foreground: Color(0xFFD6B8FB)), // Plum
+    (background: Color(0xFF174239), foreground: Color(0xFF8CE6D2)), // Teal
+    (background: Color(0xFF4A3512), foreground: Color(0xFFF9D082)), // Amber
+    (background: Color(0xFF4F1D35), foreground: Color(0xFFF8AECB)), // Rose
+    (background: Color(0xFF232957), foreground: Color(0xFFB5BEFF)), // Indigo
+    (background: Color(0xFF24421C), foreground: Color(0xFFBBE3A3)), // Sage
+    (background: Color(0xFF163E47), foreground: Color(0xFF8FE0EE)), // Cyan
+    (background: Color(0xFF492C16), foreground: Color(0xFFF4BF90)), // Terracotta
+  ];
+
+  static int _stableHash(String seed) {
+    var hash = 0x811c9dc5;
+    for (final unit in seed.trim().toLowerCase().codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash;
+  }
+
+  /// Deterministic colorful avatar background + foreground pair for a user or
+  /// friend key. Safe in both light and dark themes.
+  static PalettePair avatarColorsFor(String seed, Brightness brightness) {
+    final palette = brightness == Brightness.dark ? _darkAvatars : _lightAvatars;
+    if (seed.trim().isEmpty) return palette.first;
+    return palette[_stableHash(seed) % palette.length];
+  }
+
+  /// Convenience wrapper reading brightness from [context].
+  static PalettePair avatarColors(BuildContext context, String seed) =>
+      avatarColorsFor(seed, Theme.of(context).brightness);
+
+  /// Distinct, readable category icon badge colors across expense types.
+  static PalettePair categoryColorsFor(
+    String categoryName,
+    Brightness brightness, {
+    bool isSettlement = false,
+  }) {
+    final isDark = brightness == Brightness.dark;
+    if (isSettlement) {
+      return isDark
+          ? const (background: Color(0xFF23421B), foreground: Color(0xFFBBE3A3))
+          : const (background: Color(0xFFDCF0D1), foreground: Color(0xFF245717));
+    }
+    switch (categoryName.trim().toLowerCase()) {
+      case 'food & drinks':
+      case 'food':
+        return isDark
+            ? const (background: Color(0xFF4E2618), foreground: Color(0xFFFFB494))
+            : const (background: Color(0xFFFDE3D6), foreground: Color(0xFF9A3412));
+      case 'transportation':
+      case 'transport':
+        return isDark
+            ? const (background: Color(0xFF193855), foreground: Color(0xFF91CEFF))
+            : const (background: Color(0xFFD9EEFC), foreground: Color(0xFF0C4A82));
+      case 'entertainment':
+        return isDark
+            ? const (background: Color(0xFF3A2352), foreground: Color(0xFFD8BAFF))
+            : const (background: Color(0xFFEDE0FC), foreground: Color(0xFF5B21B6));
+      case 'shopping':
+        return isDark
+            ? const (background: Color(0xFF4E1E36), foreground: Color(0xFFFAB0CE))
+            : const (background: Color(0xFFFBE0EC), foreground: Color(0xFF9D174D));
+      case 'utilities':
+        return isDark
+            ? const (background: Color(0xFF483510), foreground: Color(0xFFFCD379))
+            : const (background: Color(0xFFFEF0C7), foreground: Color(0xFF8A5404));
+      case 'rent':
+        return isDark
+            ? const (background: Color(0xFF242A58), foreground: Color(0xFFB8C1FF))
+            : const (background: Color(0xFFE0E5FD), foreground: Color(0xFF283593));
+      case 'other':
+      default:
+        return isDark
+            ? const (background: Color(0xFF174039), foreground: Color(0xFF8BE4D2))
+            : const (background: Color(0xFFD7F2EB), foreground: Color(0xFF0F5E4E));
+    }
+  }
+
+  /// Convenience wrapper reading brightness from [context].
+  static PalettePair categoryColors(
+    BuildContext context,
+    String categoryName, {
+    bool isSettlement = false,
+  }) =>
+      categoryColorsFor(
+        categoryName,
+        Theme.of(context).brightness,
+        isSettlement: isSettlement,
+      );
+}
+
 class AppTheme {
   // Define common colors
   static const Color primaryColor = Color(0xFF99CF70);
@@ -49,6 +163,9 @@ class AppTheme {
 
   /// Same washed-out red, lifted for dark surfaces.
   static const Color errorColorDark = Color(0xFFE39A92);
+
+  /// Secondary/outlined buttons stay borderless to match tonal & filled buttons.
+  static const BorderSide outlinedButtonBorderSide = BorderSide.none;
 
   // Deep ink green: white-on-#99CF70 fails WCAG contrast (~1.9:1); this
   // keeps the brand hue while staying comfortably AA/AAA on the light
@@ -174,6 +291,8 @@ class AppTheme {
       onError: Colors.white,
       primaryContainer: accentColor,
       onPrimaryContainer: _lightOnPrimaryColor,
+      secondaryContainer: Color(0xFFE4F0DC),
+      onSecondaryContainer: _lightOnPrimaryColor,
       surface: _lightCardColor,
       onSurface: _lightTextPrimaryColor,
       surfaceContainerHighest: Color(0xFFEDF1E9),
@@ -274,8 +393,9 @@ class AppTheme {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        foregroundColor: primaryColor,
-        side: const BorderSide(color: primaryColor, width: 1.5),
+        foregroundColor: _lightOnPrimaryColor,
+        backgroundColor: const Color(0xFFE4F0DC),
+        side: outlinedButtonBorderSide,
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
@@ -417,6 +537,8 @@ class AppTheme {
       onError: _lightTextPrimaryColor,
       primaryContainer: Color(0xFF2F4A26),
       onPrimaryContainer: accentColor,
+      secondaryContainer: Color(0xFF293B23),
+      onSecondaryContainer: accentColor,
       surface: _darkCardColor,
       onSurface: _darkTextPrimaryColor,
       surfaceContainerHighest: Color(0xFF2A2A2A),
@@ -518,7 +640,8 @@ class AppTheme {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: accentColor,
-        side: const BorderSide(color: accentColor, width: 1.5),
+        backgroundColor: const Color(0xFF293B23),
+        side: outlinedButtonBorderSide,
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),

@@ -300,6 +300,7 @@ class _DebtGraphViewState extends State<DebtGraphView> {
             : colorScheme.outlineVariant;
 
     const double radius = 22;
+    final avatarColors = AppPalette.avatarColors(context, userId);
 
     return Positioned(
       left: center.dx - 44,
@@ -318,7 +319,7 @@ class _DebtGraphViewState extends State<DebtGraphView> {
                     ? colorScheme.primary
                     : isMe
                         ? colorScheme.primaryContainer
-                        : colorScheme.surface,
+                        : avatarColors.background,
                 border: Border.all(
                   color: isSelected ? colorScheme.primary : ringColor,
                   width: isSelected ? 3 : 2,
@@ -341,7 +342,7 @@ class _DebtGraphViewState extends State<DebtGraphView> {
                       ? colorScheme.onPrimary
                       : isMe
                           ? colorScheme.onPrimaryContainer
-                          : colorScheme.onSurface,
+                          : avatarColors.foreground,
                 ),
               ),
             ),
@@ -608,19 +609,22 @@ class _DebtGraphPainter extends CustomPainter {
         ..color = edgeColor
         ..strokeWidth = item.isHighlighted ? 2.5 : 1.3
         ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round;
-
-      final path = Path()
-        ..moveTo(item.start.dx, item.start.dy)
-        ..quadraticBezierTo(
-            item.ctrl.dx, item.ctrl.dy, item.end.dx, item.end.dy);
-      canvas.drawPath(path, paint);
+        ..strokeCap = StrokeCap.butt;
 
       final tangent = item.end - item.ctrl;
       final tLen = tangent.distance;
+      final arrowLen = item.isHighlighted ? 11.0 : 8.0;
+      final tDir = tLen > 0 ? tangent / tLen : Offset.zero;
+      // Terminate the curved stroke cleanly inside the arrowhead base so
+      // neither the curve nor a round cap ever peeks past the arrow tip.
+      final lineEnd = tLen > arrowLen ? item.end - tDir * (arrowLen * 0.65) : item.end;
+
+      final path = Path()
+        ..moveTo(item.start.dx, item.start.dy)
+        ..quadraticBezierTo(item.ctrl.dx, item.ctrl.dy, lineEnd.dx, lineEnd.dy);
+      canvas.drawPath(path, paint);
+
       if (tLen > 0) {
-        final tDir = tangent / tLen;
-        final arrowLen = item.isHighlighted ? 11.0 : 8.0;
         const arrowAngle = 0.46;
         final p1 = item.end -
             Offset(

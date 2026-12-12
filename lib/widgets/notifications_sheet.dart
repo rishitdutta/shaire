@@ -371,7 +371,7 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 16),
-                            OutlinedButton.icon(
+                            FilledButton.tonalIcon(
                               onPressed: _refresh,
                               icon: const Icon(Icons.refresh, size: 18),
                               label: const Text('Retry'),
@@ -472,12 +472,17 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                                           child: const Text('Accept'),
                                         ),
                                         const SizedBox(width: 8),
-                                        OutlinedButton(
-                                          style: OutlinedButton.styleFrom(
+                                        FilledButton.tonal(
+                                          style: FilledButton.styleFrom(
                                             visualDensity:
                                                 VisualDensity.compact,
                                             padding: const EdgeInsets.symmetric(
                                                 horizontal: 12),
+                                            backgroundColor: theme
+                                                .colorScheme
+                                                .surfaceContainerHighest,
+                                            foregroundColor:
+                                                theme.colorScheme.onSurface,
                                           ),
                                           onPressed: () =>
                                               _respondToInvite(n, false),

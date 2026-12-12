@@ -193,7 +193,7 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
                           Row(
                             children: [
                               Expanded(
-                                child: OutlinedButton.icon(
+                                child: FilledButton.tonalIcon(
                                   onPressed: () => _pinWidget(
                                     WidgetSyncService.androidAddExpenseProvider,
                                     'Add Expense',

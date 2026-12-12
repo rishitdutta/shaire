@@ -7,6 +7,7 @@ import '../database/notifications.dart' as app_notif;
 import '../services/custom_friend_balance_service.dart';
 import '../providers/currency_provider.dart';
 import '../services/data_cache.dart';
+import '../services/expense_write_service.dart';
 import '../services/money.dart';
 import '../services/debt_simplification_service.dart';
 import '../services/logger_service.dart';
@@ -323,40 +324,78 @@ class GroupProvider with ChangeNotifier {
     final inviteCode = groupRes['invite_code'] as String?;
     final createdById = groupRes['created_by'] as String?;
 
-    // 2. Fetch members with profiles (and optional name-only custom_friends)
-    List<dynamic> membersRes;
+    // 2. Fetch members with resolved names (via SECURITY DEFINER RPC first
+    // so shadow-profile and other users' name-only friends resolve properly).
+    final List<Map<String, dynamic>> members = [];
+    bool loadedMembersViaRpc = false;
     try {
-      membersRes = await _supabase
-          .from('group_members')
-          .select(
-              'user_id, custom_friend_id, role, joined_at, profiles:user_id(username, full_name, avatar_url), custom_friends:custom_friend_id(id, name, linked_user_id)')
-          .eq('group_id', groupId);
-    } catch (_) {
-      membersRes = await _supabase
-          .from('group_members')
-          .select(
-              'user_id, role, joined_at, profiles:user_id(username, full_name, avatar_url)')
-          .eq('group_id', groupId);
+      final rpcMembers = await _supabase.rpc(
+        'get_group_members_with_names',
+        params: {'p_group_id': groupId},
+      );
+      if (rpcMembers is List) {
+        for (final row in rpcMembers.whereType<Map>()) {
+          final m = Map<String, dynamic>.from(row);
+          final uid = m['user_id']?.toString();
+          if (uid == null || uid.isEmpty) continue;
+          members.add({
+            'user_id': uid,
+            'is_custom': m['is_custom'] == true,
+            'role': m['role'],
+            'joined_at': m['joined_at'],
+            'username': m['username'],
+            'full_name': m['full_name'] ?? 'Member',
+            'avatar_url': m['avatar_url'],
+            'linked_user_id': m['linked_user_id']?.toString(),
+          });
+        }
+        loadedMembersViaRpc = true;
+      }
+    } on PostgrestException catch (e) {
+      if (!ExpenseWriteService.isMissingRpc(e, 'get_group_members_with_names')) {
+        rethrow;
+      }
     }
 
-    final List<Map<String, dynamic>> members = [];
-    for (final m in membersRes) {
-      final cf = m['custom_friends'] as Map<String, dynamic>?;
-      final profile = m['profiles'] as Map<String, dynamic>? ?? {};
-      final String? uid = m['user_id']?.toString();
-      final String? cfId = m['custom_friend_id']?.toString();
-      final effectiveId = uid ?? cfId;
-      if (effectiveId == null || effectiveId.isEmpty) continue;
-      final isCustom = uid == null && cfId != null;
-      members.add({
-        'user_id': effectiveId,
-        'is_custom': isCustom,
-        'role': m['role'],
-        'joined_at': m['joined_at'],
-        'username': isCustom ? null : profile['username'],
-        'full_name': isCustom ? (cf?['name'] ?? 'Friend') : profile['full_name'],
-        'avatar_url': isCustom ? null : profile['avatar_url'],
-      });
+    if (!loadedMembersViaRpc) {
+      List<dynamic> membersRes;
+      try {
+        membersRes = await _supabase
+            .from('group_members')
+            .select(
+                'user_id, custom_friend_id, role, joined_at, profiles:user_id(username, full_name, avatar_url), custom_friends:custom_friend_id(id, name, linked_user_id)')
+            .eq('group_id', groupId);
+      } catch (_) {
+        membersRes = await _supabase
+            .from('group_members')
+            .select(
+                'user_id, role, joined_at, profiles:user_id(username, full_name, avatar_url)')
+            .eq('group_id', groupId);
+      }
+
+      for (final m in membersRes) {
+        final cf = m['custom_friends'] as Map<String, dynamic>?;
+        final profile = m['profiles'] as Map<String, dynamic>? ?? {};
+        final String? uid = m['user_id']?.toString();
+        final String? cfId = m['custom_friend_id']?.toString();
+        final effectiveId = uid ?? cfId;
+        if (effectiveId == null || effectiveId.isEmpty) continue;
+        final uname = profile['username']?.toString();
+        final isCustom =
+            (uid == null && cfId != null) ||
+                (uname != null && uname.startsWith('custom_'));
+        members.add({
+          'user_id': effectiveId,
+          'is_custom': isCustom,
+          'role': m['role'],
+          'joined_at': m['joined_at'],
+          'username': isCustom ? null : uname,
+          'full_name':
+              isCustom ? (cf?['name'] ?? profile['full_name'] ?? 'Friend') : profile['full_name'],
+          'avatar_url': isCustom ? null : profile['avatar_url'],
+          'linked_user_id': cf?['linked_user_id']?.toString(),
+        });
+      }
     }
 
     // 3. Fetch group-tagged expenses PLUS direct (group_id IS NULL) expenses

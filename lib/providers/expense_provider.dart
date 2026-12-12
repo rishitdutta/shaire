@@ -8,6 +8,7 @@ import '../providers/currency_provider.dart';
 import '../services/activity_log_service.dart';
 import '../services/balance_service.dart';
 import '../services/custom_friend_balance_service.dart';
+import '../services/expense_write_service.dart';
 import '../services/offline_queue_service.dart';
 import '../services/data_cache.dart';
 import '../services/logger_service.dart';
@@ -454,6 +455,7 @@ class ExpenseProvider with ChangeNotifier {
         _expenses.removeWhere((e) => deletedIds.contains(e.id));
         DataCache.instance.invalidate(_cacheKey);
         DataCache.instance.invalidate(_balanceCacheKey);
+        BalanceService.instance.invalidate();
 
         final actorName =
             app_notif.NotificationService.currentUserDisplayName(supabase);
@@ -526,6 +528,168 @@ class ExpenseProvider with ChangeNotifier {
     _groupExpenseCache.clear();
     DataCache.instance.invalidate(_cacheKey);
     notifyListeners();
+  }
+
+  /// Fetches participants of [expenseId] with resolved display names
+  /// (registered profiles, shadow-profile custom friends, and name-only friends).
+  Future<List<Map<String, dynamic>>> fetchExpenseParticipants(
+      int expenseId) async {
+    try {
+      final rpcRes = await supabase.rpc(
+        'get_expense_participants_with_names',
+        params: {'p_expense_id': expenseId},
+      );
+      if (rpcRes is List) {
+        return rpcRes
+            .whereType<Map>()
+            .map((r) => Map<String, dynamic>.from(r))
+            .toList();
+      }
+    } on PostgrestException catch (e) {
+      if (!ExpenseWriteService.isMissingRpc(
+          e, 'get_expense_participants_with_names')) {
+        rethrow;
+      }
+    }
+
+    // Fallback for pre-migration databases.
+    final rawRows = await supabase
+        .from('expense_participants')
+        .select(
+            'id, user_id, custom_friend_id, share_amount, paid_amount, settled')
+        .eq('expense_id', expenseId);
+
+    final Set<String> userIds = {};
+    final Set<String> customIds = {};
+    for (final row in rawRows) {
+      final uid = row['user_id']?.toString();
+      final cfId = row['custom_friend_id']?.toString();
+      if (uid != null && uid.isNotEmpty) userIds.add(uid);
+      if (cfId != null && cfId.isNotEmpty) customIds.add(cfId);
+    }
+
+    final Map<String, Map<String, dynamic>> profileMap = {};
+    if (userIds.isNotEmpty) {
+      final profRows = await supabase
+          .from('profiles')
+          .select('id, username, full_name, avatar_url')
+          .inFilter('id', userIds.toList());
+      for (final p in profRows) {
+        final pid = p['id']?.toString();
+        if (pid != null) profileMap[pid] = Map<String, dynamic>.from(p);
+      }
+    }
+
+    final Map<String, String> customNameMap = {};
+    final Set<String> allCfLookup = {...customIds, ...userIds};
+    if (allCfLookup.isNotEmpty) {
+      try {
+        final cfRows = await supabase
+            .from('custom_friends')
+            .select('id, name')
+            .inFilter('id', allCfLookup.toList());
+        for (final cf in cfRows) {
+          final id = cf['id']?.toString();
+          final name = cf['name']?.toString();
+          if (id != null && name != null && name.isNotEmpty) {
+            customNameMap[id] = name;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final List<Map<String, dynamic>> resolved = [];
+    for (final row in rawRows) {
+      final uid = row['user_id']?.toString();
+      final cfId = row['custom_friend_id']?.toString();
+      final prof = uid != null ? profileMap[uid] : null;
+      final uname = prof?['username']?.toString();
+      final isCustom =
+          (cfId != null && cfId.isNotEmpty) ||
+              (uname != null && uname.startsWith('custom_'));
+      final fullName = prof?['full_name']?.toString();
+      final cfName = customNameMap[cfId ?? uid ?? ''];
+      final displayName = isCustom
+          ? (cfName ?? fullName ?? 'Friend')
+          : ((fullName != null && fullName.isNotEmpty)
+              ? fullName
+              : ((uname != null && uname.isNotEmpty) ? uname : 'Member'));
+
+      resolved.add({
+        'user_id': uid,
+        'custom_friend_id': cfId,
+        'is_custom': isCustom,
+        'display_name': displayName,
+        'username': uname,
+        'avatar_url': prof?['avatar_url'],
+        'share_amount': row['share_amount'],
+        'paid_amount': row['paid_amount'],
+        'settled': row['settled'],
+      });
+    }
+    return resolved;
+  }
+
+  /// Resolves activity logs for [expenseId] with actor display names attached.
+  Future<List<Map<String, dynamic>>> fetchExpenseEditLogsWithActors(
+      int expenseId) async {
+    final logs = await ActivityLogService.fetchLogsForExpense(expenseId);
+    final Set<String> actorIds = {};
+    for (final l in logs) {
+      final aid = l['actor_id']?.toString();
+      if (aid != null && aid.isNotEmpty) actorIds.add(aid);
+    }
+
+    final Map<String, String> namesById = {};
+    if (actorIds.isNotEmpty) {
+      try {
+        final profRows = await supabase
+            .from('profiles')
+            .select('id, full_name, username')
+            .inFilter('id', actorIds.toList());
+        for (final p in profRows) {
+          final id = p['id']?.toString();
+          if (id == null) continue;
+          final full = p['full_name']?.toString().trim();
+          final user = p['username']?.toString().trim();
+          namesById[id] = (full != null && full.isNotEmpty)
+              ? full
+              : ((user != null && user.isNotEmpty) ? user : 'Member');
+        }
+      } catch (e) {
+        LoggerService.warning('Could not resolve actor names for logs: $e');
+      }
+    }
+
+    final myId = currentUserId;
+    return [
+      for (final l in logs)
+        {
+          ...l,
+          'actor_name': (l['actor_id']?.toString() == myId)
+              ? 'You'
+              : (namesById[l['actor_id']?.toString() ?? ''] ?? 'Member'),
+        },
+    ];
+  }
+
+  /// Resolves a profile's display name (used for "Edited by ...").
+  Future<String?> resolveProfileDisplayName(String? userId) async {
+    if (userId == null || userId.isEmpty) return null;
+    if (userId == currentUserId) return 'You';
+    try {
+      final row = await supabase
+          .from('profiles')
+          .select('full_name, username')
+          .eq('id', userId)
+          .maybeSingle();
+      if (row == null) return null;
+      final full = row['full_name']?.toString().trim();
+      final user = row['username']?.toString().trim();
+      if (full != null && full.isNotEmpty) return full;
+      if (user != null && user.isNotEmpty) return user;
+    } catch (_) {}
+    return null;
   }
 
   static const String _balanceCacheKey = 'overall_balances';
@@ -606,7 +770,7 @@ class ExpenseProvider with ChangeNotifier {
           .contains(table)) {
         DataCache.instance.invalidate(_cacheKey);
         DataCache.instance.invalidate(_balanceCacheKey);
-        DataCache.instance.invalidate(BalanceService.cacheKey);
+        BalanceService.instance.invalidate();
         _groupExpenseCache.clear();
         fetchExpenses(force: true);
         fetchUserOverallBalances(force: true);

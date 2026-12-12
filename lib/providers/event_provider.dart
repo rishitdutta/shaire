@@ -9,6 +9,7 @@ import '../database/group_event.dart';
 import '../database/notifications.dart' as app_notif;
 import '../providers/currency_provider.dart';
 import '../services/activity_log_service.dart';
+import '../services/balance_service.dart';
 import '../services/data_cache.dart';
 import '../services/debt_simplification_service.dart';
 import '../services/expense_write_service.dart';
@@ -449,6 +450,7 @@ class EventProvider with ChangeNotifier {
     invalidateEvent(event.id, groupId: event.groupId);
     DataCache.instance.invalidate('expenses');
     DataCache.instance.invalidate('overall_balances');
+    BalanceService.instance.invalidate();
     await fetchEventsForGroup(event.groupId, force: true);
     try {
       await ActivityLogService.log(
@@ -517,6 +519,8 @@ class EventProvider with ChangeNotifier {
       invalidateEvent(targetEventId, groupId: expense.groupId);
     }
     DataCache.instance.invalidate('expenses');
+    DataCache.instance.invalidate('overall_balances');
+    BalanceService.instance.invalidate();
     if (expense.groupId != null) {
       await fetchEventsForGroup(expense.groupId!, force: true);
     }
@@ -640,6 +644,10 @@ class EventProvider with ChangeNotifier {
         .map((p) => Map<String, dynamic>.from(p))
         .toList();
 
+    final memberNamesById = <String, String>{
+      for (final m in rawMembers) m.userId: m.displayName,
+    };
+
     final expenseParticipants = <int, List<Map<String, dynamic>>>{};
     for (final p in rawParticipants) {
       final row = Map<String, dynamic>.from(p);
@@ -650,6 +658,13 @@ class EventProvider with ChangeNotifier {
       }
       final effectiveId = row['user_id']?.toString();
       if (effectiveId == null || effectiveId.isEmpty) continue;
+      final existingName = row['display_name']?.toString().trim();
+      if (existingName == null || existingName.isEmpty) {
+        final fallbackName = memberNamesById[effectiveId];
+        if (fallbackName != null && fallbackName.isNotEmpty) {
+          row['display_name'] = fallbackName;
+        }
+      }
       // Participants who later left the event stay in: every expense's
       // shares must add up for the balances to be right.
       final expId = (row['expense_id'] as num).toInt();

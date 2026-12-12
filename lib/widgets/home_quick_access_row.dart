@@ -147,26 +147,27 @@ class HomeQuickAccessRow extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Container(
-                    width: 28,
-                    height: 28,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: hasEvent
-                          ? colorScheme.primaryContainer
-                          : colorScheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(8),
+                  if (emoji != null)
+                    Text(emoji, style: const TextStyle(fontSize: 22))
+                  else
+                    Container(
+                      width: 28,
+                      height: 28,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: hasEvent
+                            ? colorScheme.primaryContainer
+                            : colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.event_outlined,
+                        size: 16,
+                        color: hasEvent
+                            ? colorScheme.onPrimaryContainer
+                            : colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                    child: emoji != null
-                        ? Text(emoji, style: const TextStyle(fontSize: 15))
-                        : Icon(
-                            Icons.event_outlined,
-                            size: 16,
-                            color: hasEvent
-                                ? colorScheme.onPrimaryContainer
-                                : colorScheme.onSurfaceVariant,
-                          ),
-                  ),
                   const Spacer(),
                   if (isLive)
                     Container(
@@ -417,18 +418,21 @@ class HomeQuickAccessRow extends StatelessWidget {
           ),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 13,
-                backgroundColor: colorScheme.primaryContainer,
-                child: Text(
-                  _initials(fullName),
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: colorScheme.onPrimaryContainer,
+              Builder(builder: (context) {
+                final avatarColors = AppPalette.avatarColors(context, fid);
+                return CircleAvatar(
+                  radius: 13,
+                  backgroundColor: avatarColors.background,
+                  child: Text(
+                    _initials(fullName),
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: avatarColors.foreground,
+                    ),
                   ),
-                ),
-              ),
+                );
+              }),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(

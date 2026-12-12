@@ -149,7 +149,7 @@ class _AddFriendDialogState extends State<AddFriendDialog> {
           ),
           if (!_isNameOnly) ...[
             const SizedBox(height: 10),
-            OutlinedButton.icon(
+            FilledButton.tonalIcon(
               icon: const Icon(Icons.link, size: 18),
               label: const Text('Copy My Invite Link'),
               onPressed: () async {

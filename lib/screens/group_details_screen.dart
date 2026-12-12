@@ -10,6 +10,7 @@ import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/group_provider.dart';
 import '../services/debt_simplification_service.dart';
+import '../widgets/add_group_friend_button.dart';
 import '../widgets/create_event_sheet.dart';
 import '../widgets/debt_graph_view.dart';
 import '../widgets/paid_breakdown_pie_card.dart';
@@ -1276,17 +1277,20 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                       });
                     },
                   )
-                : CircleAvatar(
-                    backgroundColor: isSettlement
-                        ? colorScheme.tertiary.withValues(alpha: 0.16)
-                        : colorScheme.primaryContainer,
-                    child: Icon(
-                      isSettlement ? Icons.handshake : Icons.receipt_long,
-                      color: isSettlement
-                          ? colorScheme.tertiary
-                          : colorScheme.onPrimaryContainer,
-                    ),
-                  ),
+                : Builder(builder: (context) {
+                    final badge = AppPalette.categoryColors(
+                      context,
+                      expense?.categoryName ?? 'Other',
+                      isSettlement: isSettlement,
+                    );
+                    return CircleAvatar(
+                      backgroundColor: badge.background,
+                      child: Icon(
+                        isSettlement ? Icons.handshake : Icons.receipt_long,
+                        color: badge.foreground,
+                      ),
+                    );
+                  }),
             title: Row(
               children: [
                 Text(
@@ -1568,14 +1572,14 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                   child: Row(
                     children: [
                       Expanded(
-                        child: OutlinedButton.icon(
+                        child: FilledButton.tonalIcon(
                           onPressed: _addMembersDialog,
                           icon: const Icon(Icons.person_add_outlined, size: 18),
                           label: const Text('Add members'),
                         ),
                       ),
                       const SizedBox(width: 8),
-                      IconButton.outlined(
+                      IconButton.filledTonal(
                         onPressed: _copyInvite,
                         tooltip: 'Copy invite code',
                         icon: const Icon(Icons.copy, size: 18),
@@ -1701,16 +1705,31 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                             ),
                                           ).then((_) => _loadAll());
                                         },
-                                  leading: CircleAvatar(
-                                    backgroundImage: m['avatar_url'] != null
-                                        ? NetworkImage(m['avatar_url'])
-                                        : null,
-                                    backgroundColor: colorScheme.primary
-                                        .withValues(alpha: .2),
-                                    child: m['avatar_url'] == null
-                                        ? const Icon(Icons.person)
-                                        : null,
-                                  ),
+                                  leading: Builder(builder: (context) {
+                                    final avatarColors =
+                                        AppPalette.avatarColors(context, memberId);
+                                    final memberName = (m['full_name'] ??
+                                            m['username'] ??
+                                            'M')
+                                        .toString();
+                                    return CircleAvatar(
+                                      backgroundImage: m['avatar_url'] != null
+                                          ? NetworkImage(m['avatar_url'])
+                                          : null,
+                                      backgroundColor: avatarColors.background,
+                                      child: m['avatar_url'] == null
+                                          ? Text(
+                                              memberName.isNotEmpty
+                                                  ? memberName[0].toUpperCase()
+                                                  : '?',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                color: avatarColors.foreground,
+                                              ),
+                                            )
+                                          : null,
+                                    );
+                                  }),
                                   title: Row(
                                     children: [
                                       Expanded(
@@ -1779,7 +1798,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                                     .toString()
                                                     .trim()
                                                     .isEmpty)
-                                            ? 'custom_friend'
+                                            ? 'Name-only friend'
                                             : '@${m['username']}',
                                       ),
                                       if (!isCurrentUser) ...[
@@ -1856,24 +1875,45 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                       ],
                                     ],
                                   ),
-                                  trailing: (isAdmin && !isCurrentUser)
-                                      ? IconButton(
-                                          icon: Icon(
-                                            Icons.person_remove_outlined,
-                                            size: 20,
-                                            color: colorScheme.onSurfaceVariant,
-                                          ),
-                                          tooltip: 'Remove member',
-                                          onPressed: () => _confirmRemoveMember(
-                                            memberId,
-                                            (m['full_name'] ??
-                                                    m['username'] ??
-                                                    'member')
-                                                .toString(),
-                                            isCustom: m['is_custom'] == true,
-                                          ),
-                                        )
-                                      : null,
+                                  trailing: isCurrentUser
+                                      ? null
+                                      : Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            AddGroupFriendButton(
+                                              groupId: widget.groupId,
+                                              memberId: memberId,
+                                              memberName: (m['full_name'] ??
+                                                      m['username'] ??
+                                                      'Friend')
+                                                  .toString(),
+                                              isCustom: m['is_custom'] == true,
+                                              linkedUserId:
+                                                  m['linked_user_id']?.toString(),
+                                              compact: isAdmin,
+                                            ),
+                                            if (isAdmin)
+                                              IconButton(
+                                                icon: Icon(
+                                                  Icons.person_remove_outlined,
+                                                  size: 20,
+                                                  color: colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
+                                                tooltip: 'Remove member',
+                                                onPressed: () =>
+                                                    _confirmRemoveMember(
+                                                  memberId,
+                                                  (m['full_name'] ??
+                                                          m['username'] ??
+                                                          'member')
+                                                      .toString(),
+                                                  isCustom:
+                                                      m['is_custom'] == true,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
                                   isThreeLine: !isCurrentUser,
                                 ),
                               ),

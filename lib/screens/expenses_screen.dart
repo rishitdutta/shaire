@@ -346,7 +346,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
               const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerRight,
-                child: OutlinedButton.icon(
+                child: FilledButton.tonalIcon(
                   onPressed: () {
                     final expenses =
                         Provider.of<ExpenseProvider>(context, listen: false)
@@ -1017,18 +1017,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
         padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
         child: Row(
           children: [
-            Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              padding: const EdgeInsets.all(8),
-              child: Icon(
-                icon,
-                size: 24,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ),
+            Builder(builder: (context) {
+              final badge = AppPalette.categoryColors(
+                context,
+                category,
+                isSettlement: expense.isSettlement,
+              );
+              return Container(
+                decoration: BoxDecoration(
+                  color: badge.background,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                padding: const EdgeInsets.all(8),
+                child: Icon(
+                  icon,
+                  size: 24,
+                  color: badge.foreground,
+                ),
+              );
+            }),
             const SizedBox(width: 16),
             Expanded(
               child: Column(

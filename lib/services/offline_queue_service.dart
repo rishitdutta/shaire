@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'activity_log_service.dart';
 import 'data_cache.dart';
 import 'expense_write_service.dart';
+import 'feedback_service.dart';
 import 'logger_service.dart';
 
 /// Persistent offline mutation queue backed by SharedPreferences.
@@ -325,6 +326,10 @@ class OfflineQueueService with WidgetsBindingObserver {
           'delete_expenses_for_user',
           params: {'p_expense_ids': ids},
         );
+        break;
+
+      case 'submit_feedback':
+        await FeedbackService.sendOnline(payload: payload, client: client);
         break;
 
       default:

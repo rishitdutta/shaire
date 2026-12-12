@@ -14,6 +14,7 @@ import '../services/custom_friend_balance_service.dart';
 import '../services/data_export_service.dart';
 import '../services/logger_service.dart';
 import '../services/session_service.dart';
+import '../widgets/feedback_sheet.dart';
 import '../widgets/update_dialog.dart';
 import 'edit_profile_screen.dart';
 import 'edit_payment_info_screen.dart';
@@ -153,18 +154,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
             .join()
             .toUpperCase();
 
+    final seed = (userData['id'] ?? fullNameSeed(userData)).toString();
+    final avatarColors = AppPalette.avatarColors(context, seed);
+
     return CircleAvatar(
       radius: 60,
-      backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+      backgroundColor: avatarColors.background,
       backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty
           ? NetworkImage(avatarUrl)
           : null,
       child: avatarUrl == null || avatarUrl.isEmpty
           ? Text(initials,
-              style: const TextStyle(fontSize: 40, fontWeight: FontWeight.bold))
+              style: TextStyle(
+                fontSize: 40,
+                fontWeight: FontWeight.bold,
+                color: avatarColors.foreground,
+              ))
           : null,
     );
   }
+
+  String fullNameSeed(Map<String, dynamic> userData) =>
+      (userData['full_name'] ?? userData['username'] ?? 'me').toString();
 
   // Profile Info Card (remains the same)
   Widget _buildProfileInfo(Map<String, dynamic> userData) {
@@ -612,17 +623,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: _isCheckingUpdate ? null : _checkForUpdates,
                 ),
                 ListTile(
-            leading: const Icon(Icons.history),
-            title: const Text('Activity & App Logs'),
-            subtitle: const Text('View edit history and app diagnostics'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const LogsScreen()),
-              );
-            },
-          ),
+                  leading: const Icon(Icons.history),
+                  title: const Text('Activity & App Logs'),
+                  subtitle: const Text('View edit history and app diagnostics'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const LogsScreen()),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.feedback_outlined),
+                  title: const Text('Send Feedback'),
+                  subtitle: const Text('Report an issue or suggest a feature'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => FeedbackSheet.show(context),
+                ),
           ListTile(
             leading: const Icon(Icons.download_outlined),
             title: const Text('Export Data (CSV)'),

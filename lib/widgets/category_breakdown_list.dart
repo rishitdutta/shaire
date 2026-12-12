@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../providers/currency_provider.dart';
+import '../theme/theme.dart';
 
 class CategoryBreakdownList extends StatelessWidget {
   final List<Map<String, dynamic>> categories;
@@ -18,20 +19,21 @@ class CategoryBreakdownList extends StatelessWidget {
       double amount,
       int percent,
       IconData icon) {
+    final badge = AppPalette.categoryColors(context, name);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Row(
         children: [
           Container(
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              color: badge.background,
               borderRadius: BorderRadius.circular(8),
             ),
             padding: const EdgeInsets.all(8),
             child: Icon(
               icon,
               size: 20,
-              color: Theme.of(context).colorScheme.primary,
+              color: badge.foreground,
             ),
           ),
           const SizedBox(width: 16),
@@ -55,10 +57,7 @@ class CategoryBreakdownList extends StatelessWidget {
                     backgroundColor:
                         Theme.of(context).colorScheme.surfaceContainerHighest,
                     valueColor: AlwaysStoppedAnimation<Color>(
-                      Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withValues(alpha: 0.7 + (0.3 * percent / 100)),
+                      badge.foreground.withValues(alpha: 0.72 + (0.28 * percent / 100)),
                     ),
                     minHeight: 6,
                   ),

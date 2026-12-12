@@ -20,6 +20,7 @@ import '../services/expense_write_service.dart';
 import '../services/friendly_error.dart';
 import '../services/pdf_service.dart';
 import '../theme/theme.dart';
+import '../widgets/add_group_friend_button.dart';
 import '../widgets/category_breakdown_list.dart';
 import '../widgets/create_event_sheet.dart';
 import '../widgets/loading_spinner.dart';
@@ -175,6 +176,32 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
       if (fn != null && fn.isNotEmpty) return fn;
       return (grpMatch['username'] as String?) ?? 'Member';
     }
+    final partMap = _data?.expenseParticipants;
+    if (partMap != null) {
+      for (final rows in partMap.values) {
+        for (final r in rows) {
+          final uid = r['user_id']?.toString();
+          final cfId = r['custom_friend_id']?.toString();
+          if (uid == userId || cfId == userId) {
+            final d = r['display_name']?.toString().trim();
+            if (d != null && d.isNotEmpty) return d;
+          }
+        }
+      }
+    }
+    try {
+      final fp = Provider.of<FriendProvider>(context, listen: false);
+      for (final f in fp.friends) {
+        if (f['id']?.toString() == userId ||
+            f['linked_user_id']?.toString() == userId ||
+            f['shared_source_id']?.toString() == userId) {
+          final fn = f['full_name']?.toString().trim();
+          final un = f['username']?.toString().trim();
+          if (fn != null && fn.isNotEmpty) return fn;
+          if (un != null && un.isNotEmpty) return un;
+        }
+      }
+    } catch (_) {}
     return 'Member';
   }
 
@@ -202,21 +229,78 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
     return 'Until ${DateFormat('MMM d, yyyy').format(e!)}';
   }
 
-  bool _isExpenseOutsideEventDates(Expense exp, GroupEvent ev) {
-    if (exp.isSettlement) return false;
-    if (ev.startDate == null && ev.endDate == null) return false;
-    final d = DateTime(exp.date.year, exp.date.month, exp.date.day);
-    if (ev.startDate != null) {
-      final s = DateTime(
-          ev.startDate!.year, ev.startDate!.month, ev.startDate!.day);
-      if (d.isBefore(s)) return true;
-    }
-    if (ev.endDate != null) {
-      final e =
-          DateTime(ev.endDate!.year, ev.endDate!.month, ev.endDate!.day);
-      if (d.isAfter(e)) return true;
-    }
-    return false;
+  void _showMembersSheet(EventDetailsData data) {
+    final theme = Theme.of(context);
+    final ev = data.event;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+                child: Text(
+                  '${ev.displayLabel} · ${data.members.length} Going',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: data.members.length,
+                  itemBuilder: (_, i) {
+                    final m = data.members[i];
+                    final isMe = m.userId == _currentUserId;
+                    final colors = AppPalette.avatarColors(context, m.userId);
+                    return ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: colors.background,
+                        backgroundImage:
+                            (m.avatarUrl != null && m.avatarUrl!.isNotEmpty)
+                                ? NetworkImage(m.avatarUrl!)
+                                : null,
+                        child: (m.avatarUrl == null || m.avatarUrl!.isEmpty)
+                            ? Text(
+                                _initials(m.displayName),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: colors.foreground,
+                                ),
+                              )
+                            : null,
+                      ),
+                      title: Text(isMe ? '${m.displayName} (You)' : m.displayName),
+                      subtitle: Text(
+                        m.isCustom
+                            ? 'Name-only friend'
+                            : (m.username?.isNotEmpty == true
+                                ? '@${m.username}'
+                                : 'Member'),
+                      ),
+                      trailing: isMe
+                          ? null
+                          : AddGroupFriendButton(
+                              groupId: ev.groupId,
+                              memberId: m.userId,
+                              memberName: m.displayName,
+                              isCustom: m.isCustom,
+                            ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _navigateToAddExpense() {
@@ -872,37 +956,60 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
             const SizedBox(height: 8),
             Row(
               children: [
-                // Avatar stack
-                SizedBox(
-                  height: 28,
-                  width: (data.members.length.clamp(1, 5) * 18.0) + 12,
-                  child: Stack(
-                    children: [
-                      for (int i = 0;
-                          i < data.members.take(5).length;
-                          i++)
-                        Positioned(
-                          left: i * 18.0,
-                          child: CircleAvatar(
-                            radius: 14,
-                            backgroundColor: colorScheme.primaryContainer,
-                            child: Text(
-                              _initials(data.members[i].displayName),
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.onPrimaryContainer,
-                              ),
-                            ),
+                InkWell(
+                  onTap: () => _showMembersSheet(data),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Avatar stack
+                        SizedBox(
+                          height: 28,
+                          width: (data.members.length.clamp(1, 5) * 18.0) + 12,
+                          child: Stack(
+                            children: [
+                              for (int i = 0;
+                                  i < data.members.take(5).length;
+                                  i++)
+                                Positioned(
+                                  left: i * 18.0,
+                                  child: Builder(builder: (context) {
+                                    final m = data.members[i];
+                                    final colors = AppPalette.avatarColors(
+                                        context, m.userId);
+                                    return CircleAvatar(
+                                      radius: 14,
+                                      backgroundColor: colors.background,
+                                      child: Text(
+                                        _initials(m.displayName),
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: colors.foreground,
+                                        ),
+                                      ),
+                                    );
+                                  }),
+                                ),
+                            ],
                           ),
                         ),
-                    ],
+                        const SizedBox(width: 6),
+                        Text(
+                          '${data.members.length} going',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.chevron_right,
+                          size: 16,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '${data.members.length} going',
-                  style: theme.textTheme.bodySmall,
                 ),
                 const Spacer(),
                 Column(
@@ -1054,7 +1161,11 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
       }
 
       final actor = data.actorNamesByExpenseId['${exp.id}'] ?? 'Member';
-      final outsideDates = _isExpenseOutsideEventDates(exp, ev);
+      final badge = AppPalette.categoryColors(
+        context,
+        exp.categoryName,
+        isSettlement: exp.isSettlement,
+      );
 
       children.add(
         Card(
@@ -1072,14 +1183,10 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
               ).then((_) => _loadAll(force: true));
             },
             leading: CircleAvatar(
-              backgroundColor: exp.isSettlement
-                  ? colorScheme.tertiary.withValues(alpha: 0.16)
-                  : colorScheme.primaryContainer,
+              backgroundColor: badge.background,
               child: Icon(
-                exp.isSettlement ? Icons.handshake : Icons.receipt_long,
-                color: exp.isSettlement
-                    ? colorScheme.tertiary
-                    : colorScheme.onPrimaryContainer,
+                exp.isSettlement ? Icons.handshake : _categoryIcon(exp.categoryName),
+                color: badge.foreground,
               ),
             ),
             title: Row(
@@ -1099,24 +1206,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
                 ),
               ],
             ),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(exp.description),
-                if (outsideDates)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      'Outside event dates',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: AppSemanticColors.warning(context),
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            subtitle: Text(exp.description),
             trailing: Text(
               DateFormat('h:mm a').format(ts),
               style: theme.textTheme.labelSmall,
@@ -1292,7 +1382,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
     final totalEventAmount =
         nonSettlement.fold<double>(0.0, (s, e) => s + e.totalAmount);
 
-    // 1. Who paid pie chart
+    // 1. Who paid pie chart — collect every payer (including past members)
     const palette = [
       Color(0xFF2E7D32),
       Color(0xFF1565C0),
@@ -1303,16 +1393,44 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
     ];
     final slices = <PaidSlice>[];
     int colorIdx = 0;
-    for (final m in data.members) {
-      final paid = data.paidByMember[m.userId] ?? 0.0;
-      if (paid <= 0.01) continue;
+    final sortedPayers = data.paidByMember.entries
+        .where((e) => e.value > 0.01)
+        .toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    for (final entry in sortedPayers) {
       slices.add(PaidSlice(
-        label: m.userId == _currentUserId ? 'You' : m.displayName,
-        amount: paid,
+        label: _memberName(entry.key),
+        amount: entry.value,
         color: palette[colorIdx % palette.length],
       ));
       colorIdx++;
     }
+
+    // 1b. Per-person share / paid / net breakdown across ALL involved users
+    final Map<String, double> paidByPerson = {};
+    final Map<String, double> shareByPerson = {};
+    final Set<String> allParticipantIds = {
+      for (final m in data.members) m.userId,
+    };
+    for (final e in nonSettlement) {
+      for (final p in data.expenseParticipants[e.id] ?? const []) {
+        final uid = (p['user_id']?.toString().isNotEmpty == true)
+            ? p['user_id'].toString()
+            : p['custom_friend_id']?.toString();
+        if (uid == null || uid.isEmpty) continue;
+        allParticipantIds.add(uid);
+        paidByPerson[uid] =
+            (paidByPerson[uid] ?? 0.0) + ((p['paid_amount'] as num?)?.toDouble() ?? 0.0);
+        shareByPerson[uid] =
+            (shareByPerson[uid] ?? 0.0) + ((p['share_amount'] as num?)?.toDouble() ?? 0.0);
+      }
+    }
+    final orderedParticipants = allParticipantIds.toList()
+      ..sort((a, b) {
+        if (a == _currentUserId) return -1;
+        if (b == _currentUserId) return 1;
+        return _memberName(a).toLowerCase().compareTo(_memberName(b).toLowerCase());
+      });
 
     // 2. Category breakdown
     final Map<String, double> categoryTotals = {};
@@ -1356,6 +1474,88 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
             slices: slices,
             formatAmount: (v) => currencyProvider.formatIn(v, statsCurrency),
           ),
+          if (orderedParticipants.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'People Breakdown',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    for (final uid in orderedParticipants)
+                      Builder(builder: (context) {
+                        final name = _memberName(uid);
+                        final paid = paidByPerson[uid] ?? 0.0;
+                        final share = shareByPerson[uid] ?? 0.0;
+                        final net = paid - share;
+                        final colors = AppPalette.avatarColors(context, uid);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 16,
+                                backgroundColor: colors.background,
+                                child: Text(
+                                  _initials(name),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: colors.foreground,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                    Text(
+                                      'Paid ${currencyProvider.formatIn(paid, statsCurrency)} · Share ${currencyProvider.formatIn(share, statsCurrency)}',
+                                      style: theme.textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                net.abs() < 0.01
+                                    ? 'Settled'
+                                    : (net > 0
+                                        ? '+${currencyProvider.formatIn(net, statsCurrency)}'
+                                        : '-${currencyProvider.formatIn(net.abs(), statsCurrency)}'),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: net.abs() < 0.01
+                                      ? theme.colorScheme.onSurfaceVariant
+                                      : (net > 0
+                                          ? AppSemanticColors.positive(context)
+                                          : AppSemanticColors.negative(context)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           CategoryBreakdownList(
             categories: categories,

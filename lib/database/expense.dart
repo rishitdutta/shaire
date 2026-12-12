@@ -10,6 +10,7 @@ class Expense {
   final String currency;
   final DateTime date;
   final String createdBy;
+  final String? updatedBy;
   final int? groupId;
   final int? eventId;
   final int? categoryId;
@@ -28,6 +29,7 @@ class Expense {
     required this.currency,
     required this.date,
     required this.createdBy,
+    this.updatedBy,
     this.groupId,
     this.eventId,
     this.categoryId,
@@ -47,6 +49,7 @@ class Expense {
       date:
           json['date'] != null ? DateTime.parse(json['date']) : DateTime.now(),
       createdBy: json['created_by'] ?? '',
+      updatedBy: json['updated_by']?.toString(),
       groupId: json['group_id'],
       eventId: (json['event_id'] as num?)?.toInt(),
       categoryId: json['category_id'],
@@ -70,6 +73,7 @@ class Expense {
       'currency': currency,
       'date': date.toIso8601String(),
       'created_by': createdBy,
+      if (updatedBy != null) 'updated_by': updatedBy,
       'group_id': groupId,
       if (eventId != null) 'event_id': eventId,
       'category_id': categoryId,

@@ -154,19 +154,19 @@ class _SplitOptionsWidgetState extends State<SplitOptionsWidget> {
     final isPayer = widget.isMultiplePayers
         ? (widget.payerAmounts[id] ?? 0.0) > 0.01
         : widget.payerId == id;
+    final avatarColors = AppPalette.avatarColors(context, id);
 
     return CircleAvatar(
       radius: 17,
-      backgroundColor: isPayer
-          ? colorScheme.primaryContainer
-          : colorScheme.surfaceContainerHighest,
+      backgroundColor:
+          isPayer ? colorScheme.primaryContainer : avatarColors.background,
       child: isGroup
           ? Icon(
               Icons.group,
               size: 16,
               color: isPayer
                   ? colorScheme.onPrimaryContainer
-                  : colorScheme.onSurfaceVariant,
+                  : avatarColors.foreground,
             )
           : (id == 'you'
               ? Icon(
@@ -174,7 +174,7 @@ class _SplitOptionsWidgetState extends State<SplitOptionsWidget> {
                   size: 16,
                   color: isPayer
                       ? colorScheme.onPrimaryContainer
-                      : colorScheme.onSurfaceVariant,
+                      : avatarColors.foreground,
                 )
               : Text(
                   _initials(name),
@@ -183,7 +183,7 @@ class _SplitOptionsWidgetState extends State<SplitOptionsWidget> {
                     fontWeight: FontWeight.bold,
                     color: isPayer
                         ? colorScheme.onPrimaryContainer
-                        : colorScheme.onSurfaceVariant,
+                        : avatarColors.foreground,
                   ),
                 )),
     );

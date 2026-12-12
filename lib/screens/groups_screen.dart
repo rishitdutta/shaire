@@ -12,7 +12,9 @@ import '../widgets/friend_selection_widget.dart';
 import '../widgets/loading_spinner.dart';
 import '../widgets/add_friend_dialog.dart';
 import '../widgets/friend_quick_action_modal.dart';
+import '../widgets/group_event_tree_section.dart';
 import '../theme/theme.dart';
+import 'event_details_screen.dart';
 import 'friend_details_screen.dart';
 import 'group_details_screen.dart';
 import '../services/friendly_error.dart';
@@ -493,16 +495,28 @@ class _GroupsScreenState extends State<GroupsScreen>
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
                             ),
-                            leading: CircleAvatar(
-                              backgroundColor:
-                                  primaryColor.withAlpha((0.8 * 255).round()),
-                              child: Icon(
-                                isCustom && !isLinked
-                                    ? Icons.person_outline
-                                    : Icons.person,
-                                color: onPrimaryColor,
-                              ),
-                            ),
+                            leading: Builder(builder: (context) {
+                              final avatar = AppPalette.avatarColors(
+                                  context, friendId);
+                              final trimmed = displayName.toString().trim();
+                              return CircleAvatar(
+                                backgroundColor: avatar.background,
+                                child: isCustom && !isLinked
+                                    ? Icon(
+                                        Icons.person_outline,
+                                        color: avatar.foreground,
+                                      )
+                                    : Text(
+                                        trimmed.isNotEmpty
+                                            ? trimmed[0].toUpperCase()
+                                            : '?',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: avatar.foreground,
+                                        ),
+                                      ),
+                              );
+                            }),
                             title: Row(
                               children: [
                                 Expanded(
@@ -687,90 +701,88 @@ class _GroupsScreenState extends State<GroupsScreen>
                     itemBuilder: (context, index) {
                       final group = filteredGroups[index];
                       final int? groupId = group['id'] as int?;
-                      final liveEvents = groupId != null
-                          ? eventProvider.liveEventsForGroup(groupId)
-                          : const [];
-                      return Card(
-                        margin: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 4),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: ListTile(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          leading: CircleAvatar(
-                            // --- FIX: Replace withOpacity with withAlpha ---
-                            backgroundColor:
-                                primaryColor.withAlpha((0.8 * 255).round()),
-                            child: Icon(Icons.group, color: onPrimaryColor),
-                          ),
-                          title: Text(group['name'] ?? 'Unnamed Group'),
-                          subtitle: liveEvents.isEmpty
-                              ? Text('Members: ${group['member_count'] ?? 0}')
-                              : Padding(
-                                  padding: const EdgeInsets.only(top: 2),
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 4,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      Text(
-                                          'Members: ${group['member_count'] ?? 0}'),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primaryContainer,
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Text(
-                                          liveEvents.length == 1
-                                              ? 'Live: ${liveEvents.first.displayLabel}'
-                                              : 'Live: ${liveEvents.first.displayLabel} +${liveEvents.length - 1}',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelSmall
-                                              ?.copyWith(
-                                                color: Theme.of(context)
-                                                    .colorScheme
-                                                    .onPrimaryContainer,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                          onTap: () async {
-                            if (groupId == null) return;
-                            unawaited(QuickAccessService.instance
-                                .recordGroupAccess(groupId));
-                            await Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => GroupDetailsScreen(
-                                  groupId: groupId,
+                      final groupName = group['name']?.toString() ?? 'Unnamed Group';
+                      final allGroupEvents = groupId != null
+                          ? eventProvider.eventsForGroup(groupId)
+                          : const <GroupEvent>[];
+                      final avatarColors = AppPalette.avatarColors(
+                        context,
+                        (groupId ?? groupName).toString(),
+                      );
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Card(
+                            margin: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 4),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: ListTile(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              leading: CircleAvatar(
+                                backgroundColor: avatarColors.background,
+                                child: Icon(
+                                  Icons.group,
+                                  color: avatarColors.foreground,
                                 ),
                               ),
-                            );
-                            if (mounted) {
-                              unawaited(eventProvider
-                                  .fetchEventsForGroup(groupId, force: true)
-                                  .catchError((_) => const <GroupEvent>[]));
-                            }
-                          },
-                          onLongPress: () {
-                            HapticFeedback.lightImpact();
-                            _showGroupOptionsSheet(groupProvider, group);
-                          },
-                        ),
+                              title: Text(groupName),
+                              subtitle:
+                                  Text('Members: ${group['member_count'] ?? 0}'),
+                              onTap: () async {
+                                if (groupId == null) return;
+                                unawaited(QuickAccessService.instance
+                                    .recordGroupAccess(groupId));
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => GroupDetailsScreen(
+                                      groupId: groupId,
+                                    ),
+                                  ),
+                                );
+                                if (mounted) {
+                                  unawaited(eventProvider
+                                      .fetchEventsForGroup(groupId, force: true)
+                                      .catchError(
+                                          (_) => const <GroupEvent>[]));
+                                }
+                              },
+                              onLongPress: () {
+                                HapticFeedback.lightImpact();
+                                _showGroupOptionsSheet(groupProvider, group);
+                              },
+                            ),
+                          ),
+                          if (groupId != null)
+                            GroupEventTreeSection(
+                              events: allGroupEvents,
+                              onTapEvent: (ev) async {
+                                unawaited(QuickAccessService.instance
+                                    .recordGroupAccess(groupId));
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => EventDetailsScreen(
+                                      eventId: ev.id,
+                                      groupId: ev.groupId,
+                                      groupName: groupName,
+                                    ),
+                                  ),
+                                );
+                                if (mounted) {
+                                  unawaited(eventProvider
+                                      .fetchEventsForGroup(groupId, force: true)
+                                      .catchError(
+                                          (_) => const <GroupEvent>[]));
+                                }
+                              },
+                            ),
+                        ],
                       );
                     },
                   ),
@@ -831,7 +843,7 @@ class _GroupsScreenState extends State<GroupsScreen>
             ),
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: 24),
-              OutlinedButton.icon(
+              FilledButton.tonalIcon(
                 onPressed: onAction,
                 icon: const Icon(Icons.add, size: 18),
                 label: Text(actionLabel),
