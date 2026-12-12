@@ -1905,9 +1905,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 10),
                       decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerLow,
+                        color: colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: theme.dividerColor),
                       ),
                       child: Row(
                         children: [
@@ -1938,9 +1938,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 10),
                       decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerLow,
+                        color: colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: theme.dividerColor),
                       ),
                       child: Row(
                         children: [

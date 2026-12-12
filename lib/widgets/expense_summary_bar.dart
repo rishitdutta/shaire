@@ -85,9 +85,6 @@ class ExpenseSummaryBar extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: payerBgColor,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: payerFgColor.withValues(alpha: 0.25),
-                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,

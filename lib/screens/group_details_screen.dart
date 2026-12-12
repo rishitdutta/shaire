@@ -955,23 +955,21 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                   padding: const EdgeInsets.only(right: 10),
                   child: Opacity(
                     opacity: ev.isEnded ? 0.65 : 1.0,
-                    child: InkWell(
-                      onTap: () => _openEventDetails(ev),
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        width: 176,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: colorScheme.surface,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: ev.isLive
-                                ? AppSemanticColors.positive(context)
-                                    .withValues(alpha: 0.6)
-                                : theme.dividerColor,
-                          ),
-                        ),
-                        child: Column(
+                    child: Card(
+                      margin: EdgeInsets.zero,
+                      elevation: 1,
+                      surfaceTintColor: Colors.transparent,
+                      color: colorScheme.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => _openEventDetails(ev),
+                        child: Container(
+                          width: 176,
+                          padding: const EdgeInsets.all(10),
+                          child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
@@ -1053,32 +1051,38 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                     ),
                   ),
                 ),
-              InkWell(
-                onTap: _openCreateEventSheet,
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  width: 120,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest
-                        .withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: theme.dividerColor),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.add_circle_outline,
-                          color: AppSemanticColors.positive(context)),
-                      const SizedBox(height: 6),
-                      Text(
-                        '+ New event',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: AppSemanticColors.positive(context),
-                          fontWeight: FontWeight.w600,
-                        ),
+              ),
+              Card(
+                margin: EdgeInsets.zero,
+                elevation: 0,
+                surfaceTintColor: Colors.transparent,
+                color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: _openCreateEventSheet,
+                  child: SizedBox(
+                    width: 120,
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.add_circle_outline,
+                              color: AppSemanticColors.positive(context)),
+                          const SizedBox(height: 6),
+                          Text(
+                            '+ New event',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: AppSemanticColors.positive(context),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),

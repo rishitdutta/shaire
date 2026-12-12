@@ -793,15 +793,14 @@ class _HomeScreenState extends State<HomeScreen>
     final positive = netBalance >= 0;
 
     final List<Color> gradientColors = [
-      AppTheme.accentColor,
+      const Color(0xFFA2D47B),
       AppTheme.primaryColor,
     ];
     const Color primaryText = Color(0xFF14351D);
     const Color secondaryText = Color(0xFF1F4B2A);
-    final Color innerPillBg = Colors.black.withValues(alpha: 0.05);
-    final Color circleBg = Colors.white.withValues(alpha: 0.72);
-    const Color getColor = Color(0xFF2E5C14);
-    const Color oweColor = Color(0xFF9B2C24);
+    final Color circleBg = Colors.white.withValues(alpha: 0.88);
+    const Color getColor = Color(0xFF1B5E20);
+    const Color oweColor = Color(0xFFB71C1C);
 
     return SlideTransition(
       position: Tween<Offset>(
@@ -855,7 +854,7 @@ class _HomeScreenState extends State<HomeScreen>
                     Icon(
                       positive ? Icons.trending_up : Icons.trending_down,
                       size: 20,
-                      color: positive ? primaryText : oweColor,
+                      color: positive ? getColor : oweColor,
                     ),
                   ],
                 ),
@@ -872,40 +871,32 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
                 const SizedBox(height: 16),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: innerPillBg,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      _buildBalanceIndicator(
-                        context,
-                        'You Get',
-                        youGet,
-                        balanceCurrency,
-                        getColor,
-                        Icons.arrow_upward,
-                        labelColor: secondaryText,
-                        valueColor: primaryText,
-                        circleBgColor: circleBg,
-                      ),
-                      const SizedBox(width: 24),
-                      _buildBalanceIndicator(
-                        context,
-                        'You Owe',
-                        youOwe,
-                        balanceCurrency,
-                        oweColor,
-                        Icons.arrow_downward,
-                        labelColor: secondaryText,
-                        valueColor: primaryText,
-                        circleBgColor: circleBg,
-                      ),
-                    ],
-                  ),
+                Row(
+                  children: [
+                    _buildBalanceIndicator(
+                      context,
+                      'You Get',
+                      youGet,
+                      balanceCurrency,
+                      getColor,
+                      Icons.arrow_upward,
+                      labelColor: secondaryText,
+                      valueColor: primaryText,
+                      circleBgColor: circleBg,
+                    ),
+                    const SizedBox(width: 24),
+                    _buildBalanceIndicator(
+                      context,
+                      'You Owe',
+                      youOwe,
+                      balanceCurrency,
+                      oweColor,
+                      Icons.arrow_downward,
+                      labelColor: secondaryText,
+                      valueColor: primaryText,
+                      circleBgColor: circleBg,
+                    ),
+                  ],
                 ),
                 for (final e in otherCurrencies)
                   Padding(
@@ -1292,10 +1283,8 @@ class _HomeScreenState extends State<HomeScreen>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: theme.colorScheme.surfaceContainerHighest,
+                          color: theme.colorScheme.surfaceContainerHigh,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                              color: theme.colorScheme.outlineVariant),
                         ),
                         child: Row(
                           children: [

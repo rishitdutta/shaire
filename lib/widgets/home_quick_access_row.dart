@@ -119,9 +119,12 @@ class HomeQuickAccessRow extends StatelessWidget {
     final emoji =
         hasEvent && ev.emoji?.trim().isNotEmpty == true ? ev.emoji!.trim() : null;
 
-    return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(16),
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 1,
+      surfaceTintColor: Colors.transparent,
+      color: colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: const ValueKey('qa_event_cell'),
@@ -132,16 +135,8 @@ class HomeQuickAccessRow extends StatelessWidget {
                 onLongPressEvent!();
               }
             : null,
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.all(11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isLive
-                  ? colorScheme.primary.withValues(alpha: 0.45)
-                  : colorScheme.outlineVariant,
-            ),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -250,9 +245,12 @@ class HomeQuickAccessRow extends StatelessWidget {
     final name = hasGroup ? (group['name']?.toString() ?? 'Group') : 'No group';
     final count = hasGroup ? (group['member_count'] ?? 0) : 0;
 
-    return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(16),
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 1,
+      surfaceTintColor: Colors.transparent,
+      color: colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: const ValueKey('qa_group_cell'),
@@ -263,12 +261,8 @@ class HomeQuickAccessRow extends StatelessWidget {
                 onLongPressGroup!();
               }
             : null,
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.all(11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: colorScheme.outlineVariant),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -341,15 +335,17 @@ class HomeQuickAccessRow extends StatelessWidget {
     final currencyProvider = Provider.of<CurrencyProvider>(context);
 
     if (friend == null) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: colorScheme.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: colorScheme.outlineVariant),
-        ),
-        alignment: Alignment.centerLeft,
-        child: Row(
+      return Card(
+        margin: EdgeInsets.zero,
+        elevation: 1,
+        surfaceTintColor: Colors.transparent,
+        color: colorScheme.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Row(
           children: [
             CircleAvatar(
               radius: 12,
@@ -371,7 +367,9 @@ class HomeQuickAccessRow extends StatelessWidget {
                 ),
               ),
             ),
-          ],
+            ],
+          ),
+        ),
         ),
       );
     }
@@ -397,9 +395,12 @@ class HomeQuickAccessRow extends StatelessWidget {
       balColor = colorScheme.onSurfaceVariant;
     }
 
-    return Material(
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 1,
+      surfaceTintColor: Colors.transparent,
       color: colorScheme.surface,
-      borderRadius: BorderRadius.circular(14),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: ValueKey('qa_friend_$fid'),
@@ -410,12 +411,8 @@ class HomeQuickAccessRow extends StatelessWidget {
                 onLongPressFriend!(friend);
               }
             : null,
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: colorScheme.outlineVariant),
-          ),
           child: Row(
             children: [
               Builder(builder: (context) {

@@ -11,6 +11,7 @@ import '../providers/currency_provider.dart';
 import '../providers/event_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
+import '../providers/group_provider.dart';
 import '../providers/user_provider.dart';
 import '../services/activity_log_service.dart';
 import '../services/custom_friend_balance_service.dart';
@@ -83,8 +84,20 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
     setState(() => _loading = true);
     try {
       ExpenseProvider? expenseProvider;
+      FriendProvider? friendProvider;
+      EventProvider? eventProvider;
+      GroupProvider? groupProvider;
       try {
         expenseProvider = Provider.of<ExpenseProvider>(context, listen: false);
+      } catch (_) {}
+      try {
+        friendProvider = Provider.of<FriendProvider>(context, listen: false);
+      } catch (_) {}
+      try {
+        eventProvider = Provider.of<EventProvider>(context, listen: false);
+      } catch (_) {}
+      try {
+        groupProvider = Provider.of<GroupProvider>(context, listen: false);
       } catch (_) {}
       SupabaseClient? supabase;
       try {
@@ -100,6 +113,66 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
         try {
           final rows =
               await expenseProvider.fetchExpenseParticipants(widget.expense.id);
+          final Map<String, String> fallbackNames = {};
+          final bool needsNameFallback = rows.any((p) {
+            final uid = p['user_id']?.toString();
+            final d = p['display_name']?.toString().trim() ?? '';
+            return uid != currentUserId &&
+                (d.isEmpty || d == 'Friend' || d == 'Member');
+          });
+
+          if (needsNameFallback) {
+            if (friendProvider != null) {
+              for (final f in friendProvider.friends) {
+                final fn = (f['full_name'] ?? f['username'])?.toString().trim();
+                if (fn == null || fn.isEmpty) continue;
+                for (final key in [
+                  f['id']?.toString(),
+                  f['linked_user_id']?.toString(),
+                  f['shared_source_id']?.toString(),
+                ]) {
+                  if (key != null && key.isNotEmpty) fallbackNames[key] = fn;
+                }
+              }
+            }
+
+            final eid = widget.expense.eventId;
+            if (eid != null && eventProvider != null) {
+              try {
+                final cachedEv = eventProvider.findEvent(eid);
+                if (cachedEv != null) {
+                  for (final m in cachedEv.members) {
+                    fallbackNames.putIfAbsent(m.userId, () => m.displayName);
+                  }
+                }
+                final details = await eventProvider.fetchEventDetails(eid);
+                for (final m in details.members) {
+                  fallbackNames[m.userId] = m.displayName;
+                }
+              } catch (_) {}
+            }
+
+            final gid = widget.expense.groupId;
+            if (gid != null && groupProvider != null) {
+              try {
+                final gData = await groupProvider.fetchGroupDetails(gid);
+                for (final m in (gData['members'] as List? ?? const [])) {
+                  if (m is Map) {
+                    final uid = m['user_id']?.toString();
+                    final fn =
+                        (m['full_name'] ?? m['username'])?.toString().trim();
+                    if (uid != null &&
+                        uid.isNotEmpty &&
+                        fn != null &&
+                        fn.isNotEmpty) {
+                      fallbackNames.putIfAbsent(uid, () => fn);
+                    }
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+
           for (final p in rows) {
             final uid = p['user_id']?.toString();
             final cfId = p['custom_friend_id']?.toString();
@@ -109,9 +182,20 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
             final isCustom = p['is_custom'] == true ||
                 (uid == null && cfId != null && cfId.isNotEmpty);
             final display = p['display_name']?.toString().trim();
+            final resolvedName = (display != null &&
+                    display.isNotEmpty &&
+                    display != 'Friend' &&
+                    display != 'Member')
+                ? display
+                : (fallbackNames[effectiveId] ??
+                    fallbackNames[cfId] ??
+                    fallbackNames[uid] ??
+                    display);
             final name = isYou
                 ? 'You'
-                : (display != null && display.isNotEmpty ? display : 'Friend');
+                : (resolvedName != null && resolvedName.isNotEmpty
+                    ? resolvedName
+                    : 'Friend');
             list.add(_ParticipantItem(
               id: effectiveId,
               name: name,
@@ -531,10 +615,9 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
           children: [
             // Top Overview Card
             Card(
-              elevation: 0,
+              elevation: 1,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
-                side: BorderSide(color: theme.dividerColor),
               ),
               child: Padding(
                 padding: const EdgeInsets.all(20.0),
@@ -635,10 +718,9 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
 
             // Split Breakdown Card
             Card(
-              elevation: 0,
+              elevation: 1,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
-                side: BorderSide(color: theme.dividerColor),
               ),
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -795,10 +877,9 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
             if (widget.expense.receiptImageUrl != null &&
                 widget.expense.receiptImageUrl!.isNotEmpty) ...[
               Card(
-                elevation: 0,
+                elevation: 1,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: theme.dividerColor),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.all(16.0),
@@ -911,10 +992,9 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
               ),
               const SizedBox(height: 8),
               Card(
-                elevation: 0,
+                elevation: 1,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(color: theme.dividerColor),
                 ),
                 child: Column(
                   children: [
