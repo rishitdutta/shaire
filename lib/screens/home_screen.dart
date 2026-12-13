@@ -641,7 +641,7 @@ class _HomeScreenState extends State<HomeScreen>
     final rows = <Widget>[];
     for (final date in sortedDates) {
       rows.add(Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+        padding: EdgeInsets.fromLTRB(20, rows.isEmpty ? 4 : 16, 20, 6),
         child: Text(
           date,
           style: Theme.of(context).textTheme.titleSmall!.copyWith(
@@ -1164,7 +1164,7 @@ class _HomeScreenState extends State<HomeScreen>
               SliverToBoxAdapter(child: _buildQuickAccessSection(context)),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 0),
+                  padding: const EdgeInsets.fromLTRB(20, 20, 12, 0),
                   child: _selectionMode
                       ? Row(
                           children: [
