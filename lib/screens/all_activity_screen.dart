@@ -880,7 +880,7 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
                                                 overflow: TextOverflow.ellipsis,
                                               ),
                                               Text(
-                                                '${expenseProvider.payerLabelFor(expense)} • ${expense.categoryName}${expense.groupId != null && groupNamesById.containsKey(expense.groupId) ? ' • ${groupNamesById[expense.groupId]}' : ''}',
+                                                '${expenseProvider.isPersonalExpense(expense) ? 'Personal' : expenseProvider.payerLabelFor(expense)} • ${expense.categoryName}${expense.groupId != null && groupNamesById.containsKey(expense.groupId) ? ' • ${groupNamesById[expense.groupId]}' : ''}',
                                                 style:
                                                     theme.textTheme.bodySmall,
                                                 maxLines: 1,

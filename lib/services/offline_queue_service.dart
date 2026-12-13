@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/widgets.dart';
+import 'package:home_widget/home_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'activity_log_service.dart';
+import 'balance_service.dart';
 import 'data_cache.dart';
 import 'expense_write_service.dart';
 import 'feedback_service.dart';
 import 'logger_service.dart';
+import 'widget_sync_service.dart';
 
 /// Persistent offline mutation queue backed by SharedPreferences.
 ///
@@ -40,14 +45,61 @@ class OfflineQueueService with WidgetsBindingObserver {
       WidgetsBinding.instance.addObserver(this);
       _observing = true;
     }
+    await _drainNativePopupQueue();
     await refreshPendingCount();
     if (pendingCount.value > 0) unawaited(flush());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && pendingCount.value > 0) {
-      unawaited(flush());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_onAppResumed());
+    }
+  }
+
+  Future<void> _onAppResumed() async {
+    await _drainNativePopupQueue();
+    final needsRefresh = await WidgetSyncService.instance.consumeAppRefreshFlag();
+    if (needsRefresh) {
+      BalanceService.instance.invalidate();
+      DataCache.instance.invalidate();
+    }
+    await refreshPendingCount();
+    if (pendingCount.value > 0) {
+      await flush();
+    }
+  }
+
+  /// Imports any offline expenses queued by the native Android Quick Expense
+  /// popup while offline so they participate in the standard FIFO replay.
+  Future<void> _drainNativePopupQueue() async {
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
+    try {
+      final raw =
+          await HomeWidget.getWidgetData<String>('shaire_native_popup_queue');
+      if (raw == null || raw.isEmpty || raw == '[]') return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List || decoded.isEmpty) return;
+
+      final existing = await _readQueue();
+      final existingIds = existing.map((e) => e['id']).toSet();
+      var added = 0;
+      for (final item in decoded) {
+        if (item is Map) {
+          final map = Map<String, dynamic>.from(item);
+          if (!existingIds.contains(map['id'])) {
+            existing.add(map);
+            added++;
+          }
+        }
+      }
+      await HomeWidget.saveWidgetData<String>('shaire_native_popup_queue', '[]');
+      if (added > 0) {
+        await _writeQueue(existing);
+        LoggerService.info('Imported $added offline popup expense(s)');
+      }
+    } catch (e) {
+      LoggerService.warning('Failed to drain native popup queue: $e');
     }
   }
 

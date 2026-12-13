@@ -133,6 +133,9 @@ class _AddGroupFriendButtonState extends State<AddGroupFriendButton> {
     if (widget.compact) {
       return IconButton(
         icon: const Icon(Icons.person_add_outlined, size: 20),
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        padding: EdgeInsets.zero,
         tooltip: widget.isCustom
             ? 'Add ${widget.memberName} to your friends'
             : 'Send friend request to ${widget.memberName}',

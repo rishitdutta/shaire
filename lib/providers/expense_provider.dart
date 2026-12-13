@@ -28,8 +28,33 @@ class ExpenseProvider with ChangeNotifier {
   double _youOwe = 0.0;
   final Map<int, bool> _didUserPayByExpenseId = {};
   final Map<int, Set<String>> _participantIdsByExpenseId = {};
+  final Map<int, int> _participantCountByExpenseId = {};
   final Map<int, double> _myShareByExpenseId = {};
   final Set<int> _hasParticipantRows = {};
+
+  /// Whether [expense] is a solo personal expense (only the signed-in user
+  /// participated, not a settlement, and not inside a group).
+  bool isPersonalExpense(Expense expense) {
+    if (expense.isSettlement || expense.groupId != null) return false;
+    final count = _participantCountByExpenseId[expense.id];
+    return count == 1 && _myShareByExpenseId.containsKey(expense.id);
+  }
+
+  /// Total personal spending in the user's home currency for the current month.
+  double personalSpendThisMonth({DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    final home = CurrencyProvider.homeCode;
+    double total = 0.0;
+    for (final e in _expenses) {
+      if (isPersonalExpense(e) &&
+          e.currency == home &&
+          e.date.year == ref.year &&
+          e.date.month == ref.month) {
+        total += myShareOf(e);
+      }
+    }
+    return total;
+  }
 
   /// The signed-in user's own share of [expense], which is what spending
   /// charts should count (not the whole bill). 0 when they are not part of
@@ -159,6 +184,7 @@ class ExpenseProvider with ChangeNotifier {
 
       _didUserPayByExpenseId.clear();
       _participantIdsByExpenseId.clear();
+      _participantCountByExpenseId.clear();
       _payerLabelByExpenseId.clear();
       _myShareByExpenseId.clear();
       _hasParticipantRows.clear();
@@ -179,6 +205,8 @@ class ExpenseProvider with ChangeNotifier {
 
           for (final r in payerRows) {
             final eid = r['expense_id'] as int;
+            _participantCountByExpenseId[eid] =
+                (_participantCountByExpenseId[eid] ?? 0) + 1;
             final uid = r['user_id']?.toString();
             final cfId = r['custom_friend_id']?.toString();
             if (uid != null && uid.isNotEmpty) {
@@ -271,6 +299,10 @@ class ExpenseProvider with ChangeNotifier {
           LoggerService.warning('Could not resolve expense payers: $e');
         }
       }
+      unawaited(WidgetSyncService.instance.syncPersonalSpend(
+        monthTotal: personalSpendThisMonth(),
+        currencyCode: CurrencyProvider.homeCode,
+      ));
     } catch (error) {
       // Keep showing the last good list (offline, for example) and leave the
       // cache stale so the next visit retries.
@@ -750,6 +782,7 @@ class ExpenseProvider with ChangeNotifier {
     _expenses = [];
     _didUserPayByExpenseId.clear();
     _participantIdsByExpenseId.clear();
+    _participantCountByExpenseId.clear();
     _payerLabelByExpenseId.clear();
     _myShareByExpenseId.clear();
     _hasParticipantRows.clear();

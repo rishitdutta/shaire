@@ -2,12 +2,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../models/expense_category.dart';
 import '../providers/currency_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
 import '../services/amount_calculator.dart';
+import '../services/expense_write_service.dart';
 import '../services/friendly_error.dart';
+import '../services/money.dart';
+import '../services/offline_queue_service.dart';
 import '../services/quick_access_service.dart';
 import '../services/quick_expense_service.dart';
 import '../services/quick_tags_service.dart';
@@ -21,6 +26,7 @@ class FriendQuickActionModal extends StatefulWidget {
   final VoidCallback? onExpenseAdded;
   final String? initialDescription;
   final bool initialSplitEqually;
+  final bool isPersonal;
 
   const FriendQuickActionModal({
     super.key,
@@ -29,7 +35,23 @@ class FriendQuickActionModal extends StatefulWidget {
     this.onExpenseAdded,
     this.initialDescription,
     this.initialSplitEqually = false,
+    this.isPersonal = false,
   });
+
+  /// Displays the modal in personal-expense mode (solo expense, no friend).
+  static Future<void> showPersonal(
+    BuildContext context, {
+    VoidCallback? onExpenseAdded,
+    String? initialDescription,
+  }) {
+    return show(
+      context,
+      friend: const {'id': 'you', 'full_name': 'Personal'},
+      onExpenseAdded: onExpenseAdded,
+      initialDescription: initialDescription,
+      isPersonal: true,
+    );
+  }
 
   /// Displays the modal with a translucent black background barrier.
   static Future<void> show(
@@ -39,6 +61,7 @@ class FriendQuickActionModal extends StatefulWidget {
     VoidCallback? onExpenseAdded,
     String? initialDescription,
     bool initialSplitEqually = false,
+    bool isPersonal = false,
   }) {
     CurrencyProvider? currencyProvider;
     try {
@@ -75,6 +98,7 @@ class FriendQuickActionModal extends StatefulWidget {
           onExpenseAdded: onExpenseAdded,
           initialDescription: initialDescription,
           initialSplitEqually: initialSplitEqually,
+          isPersonal: isPersonal,
         ),
       ),
     );
@@ -277,46 +301,94 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
       final currencyCode = currencyProvider?.currencyCode ?? 'INR';
       final currencySymbol = currencyProvider?.currencySymbol ?? '₹';
 
+      bool queuedOffline = false;
       try {
-        await QuickExpenseService.createQuickExpense(
-          friendId: _friendId,
-          friendName: _displayName,
-          isCustom: _isCustom,
-          linkedUserId: _linkedUserId,
-          amount: amount,
-          description: _descriptionController.text.trim(),
-          paidByYou: _paidByYou,
-          currencyCode: currencyCode,
-          currencySymbol: currencySymbol,
-          splitEqually: _splitEqually,
-          categoryId: _category.id,
-          date: _selectedDate,
-        );
-      } catch (backendError) {
-        final errStr = backendError.toString();
-        // Allow mock/preview testing when Supabase client is unauthenticated
-        if (errStr.contains('not authenticated') ||
-            errStr.contains('No user') ||
-            errStr.contains('SupabaseClient')) {
-          // Preview mode fallback
+        if (widget.isPersonal) {
+          await QuickExpenseService.createPersonalExpense(
+            amount: amount,
+            description: _descriptionController.text.trim(),
+            currencyCode: currencyCode,
+            categoryId: _category.id,
+            date: _selectedDate,
+          );
         } else {
-          rethrow;
+          await QuickExpenseService.createQuickExpense(
+            friendId: _friendId,
+            friendName: _displayName,
+            isCustom: _isCustom,
+            linkedUserId: _linkedUserId,
+            amount: amount,
+            description: _descriptionController.text.trim(),
+            paidByYou: _paidByYou,
+            currencyCode: currencyCode,
+            currencySymbol: currencySymbol,
+            splitEqually: _splitEqually,
+            categoryId: _category.id,
+            date: _selectedDate,
+          );
+        }
+      } catch (backendError) {
+        if (widget.isPersonal && ExpenseWriteService.isNetworkError(backendError)) {
+          final uid = Supabase.instance.client.auth.currentUser?.id;
+          if (uid != null) {
+            final rounded = Money.fromCents(Money.toCents(amount));
+            final desc = _descriptionController.text.trim().isNotEmpty
+                ? _descriptionController.text.trim()
+                : 'Personal expense';
+            await OfflineQueueService.instance.enqueue('create_expense', {
+              'client_id': const Uuid().v4(),
+              'expense': {
+                'description': desc,
+                'total_amount': rounded,
+                'currency': currencyCode,
+                'date': _selectedDate.toIso8601String(),
+                'split_type': 'exact',
+                'kind': 'expense',
+                'category_id': _category.id,
+              },
+              'participants': [
+                {
+                  'user_id': uid,
+                  'share_amount': rounded,
+                  'paid_amount': rounded,
+                  'settled': true,
+                },
+              ],
+            });
+            queuedOffline = true;
+          } else {
+            rethrow;
+          }
+        } else {
+          final errStr = backendError.toString();
+          // Allow mock/preview testing when Supabase client is unauthenticated
+          if (errStr.contains('not authenticated') ||
+              errStr.contains('No user') ||
+              errStr.contains('SupabaseClient')) {
+            // Preview mode fallback
+          } else {
+            rethrow;
+          }
         }
       }
 
       if (mounted) {
-        final accessId = (_linkedUserId ?? _friendId ?? '').toString();
-        if (accessId.isNotEmpty) {
-          unawaited(QuickAccessService.instance.recordFriendAccess(accessId));
+        if (!widget.isPersonal) {
+          final accessId = (_linkedUserId ?? _friendId ?? '').toString();
+          if (accessId.isNotEmpty) {
+            unawaited(QuickAccessService.instance.recordFriendAccess(accessId));
+          }
         }
         try {
           await Future.wait([
-            Provider.of<FriendProvider>(context, listen: false)
-                .fetchFriendsAndRequests(force: true),
+            if (!widget.isPersonal)
+              Provider.of<FriendProvider>(context, listen: false)
+                  .fetchFriendsAndRequests(force: true),
             Provider.of<ExpenseProvider>(context, listen: false)
                 .fetchExpenses(force: true),
-            Provider.of<ExpenseProvider>(context, listen: false)
-                .fetchUserOverallBalances(force: true),
+            if (!widget.isPersonal)
+              Provider.of<ExpenseProvider>(context, listen: false)
+                  .fetchUserOverallBalances(force: true),
           ]);
         } catch (_) {}
 
@@ -324,15 +396,29 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
         Navigator.pop(context); // Close modal
         widget.onExpenseAdded?.call();
 
-        final netEffect = _splitEqually ? amount / 2.0 : amount;
-        final statusText = _paidByYou
-            ? '$_friendFirstName owes you $currencySymbol${netEffect.toStringAsFixed(2)}'
-            : 'You owe $_friendFirstName $currencySymbol${netEffect.toStringAsFixed(2)}';
+        if (queuedOffline) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Saved offline — will sync when connection returns'),
+            ),
+          );
+          return;
+        }
+
+        final String statusText;
+        if (widget.isPersonal) {
+          statusText = 'Personal expense recorded ($currencySymbol${amount.toStringAsFixed(2)})';
+        } else {
+          final netEffect = _splitEqually ? amount / 2.0 : amount;
+          statusText = _paidByYou
+              ? 'Expense recorded! $_friendFirstName owes you $currencySymbol${netEffect.toStringAsFixed(2)}'
+              : 'Expense recorded! You owe $_friendFirstName $currencySymbol${netEffect.toStringAsFixed(2)}';
+        }
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Expense recorded! $statusText',
+              statusText,
               style: const TextStyle(color: AppSemanticColors.onPositiveFill),
             ),
             backgroundColor: AppSemanticColors.positiveFill,
@@ -396,78 +482,115 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
               ),
             ),
 
-            // Toggle Paid By: You vs Friend
-            Row(
-              children: [
-                const Icon(Icons.account_balance_wallet_outlined, size: 18),
-                const SizedBox(width: 8),
-                const Text(
-                  'Paid by:',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: SegmentedButton<bool>(
-                    segments: [
-                      const ButtonSegment<bool>(
-                        value: true,
-                        label: Text('You'),
-                        icon: Icon(Icons.person, size: 16),
-                      ),
-                      ButtonSegment<bool>(
-                        value: false,
-                        label: Text(_friendFirstName),
-                        icon: const Icon(Icons.face, size: 16),
-                      ),
-                    ],
-                    selected: {_paidByYou},
-                    onSelectionChanged: (set) {
-                      setState(() => _paidByYou = set.first);
-                    },
-                    style: SegmentedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
+            if (widget.isPersonal) ...[
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundColor: colorScheme.primaryContainer,
+                    child: Icon(
+                      Icons.person_outline,
+                      size: 18,
+                      color: colorScheme.onPrimaryContainer,
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Personal Expense',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          'Tracked only in your spending & analytics',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+            ] else ...[
+              // Toggle Paid By: You vs Friend
+              Row(
+                children: [
+                  const Icon(Icons.account_balance_wallet_outlined, size: 18),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'Paid by:',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: SegmentedButton<bool>(
+                      segments: [
+                        const ButtonSegment<bool>(
+                          value: true,
+                          label: Text('You'),
+                          icon: Icon(Icons.person, size: 16),
+                        ),
+                        ButtonSegment<bool>(
+                          value: false,
+                          label: Text(_friendFirstName),
+                          icon: const Icon(Icons.face, size: 16),
+                        ),
+                      ],
+                      selected: {_paidByYou},
+                      onSelectionChanged: (set) {
+                        setState(() => _paidByYou = set.first);
+                      },
+                      style: SegmentedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
 
-            // Split Mode: Full amount vs Split 50/50
-            Row(
-              children: [
-                const Icon(Icons.call_split, size: 18),
-                const SizedBox(width: 8),
-                const Text(
-                  'Split:',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                ),
-                const SizedBox(width: 28),
-                Expanded(
-                  child: SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment<bool>(
-                        value: false,
-                        label: Text('Full'),
+              // Split Mode: Full amount vs Split 50/50
+              Row(
+                children: [
+                  const Icon(Icons.call_split, size: 18),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'Split:',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
+                  const SizedBox(width: 28),
+                  Expanded(
+                    child: SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment<bool>(
+                          value: false,
+                          label: Text('Full'),
+                        ),
+                        ButtonSegment<bool>(
+                          value: true,
+                          label: Text('50 / 50'),
+                        ),
+                      ],
+                      selected: {_splitEqually},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (set) {
+                        setState(() => _splitEqually = set.first);
+                      },
+                      style: SegmentedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
                       ),
-                      ButtonSegment<bool>(
-                        value: true,
-                        label: Text('50 / 50'),
-                      ),
-                    ],
-                    selected: {_splitEqually},
-                    showSelectedIcon: false,
-                    onSelectionChanged: (set) {
-                      setState(() => _splitEqually = set.first);
-                    },
-                    style: SegmentedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
+                ],
+              ),
+              const SizedBox(height: 14),
+            ],
 
             // Amount Input Box
             TextFieldTapRegion(
@@ -517,7 +640,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                 ],
               ),
             ),
-            if (currentAmount > 0) ...[
+            if (!widget.isPersonal && currentAmount > 0) ...[
               const SizedBox(height: 6),
               Align(
                 alignment: Alignment.centerLeft,
@@ -643,9 +766,9 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                child: const Text(
-                  'Add Expense',
-                  style: TextStyle(
+                child: Text(
+                  widget.isPersonal ? 'Add Personal Expense' : 'Add Expense',
+                  style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                   ),

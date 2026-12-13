@@ -25,6 +25,7 @@ class ExpenseDraft {
   final String payerName;
   final bool isMultiplePayers;
   final Map<String, double> payerAmounts;
+  final bool isPersonal;
   final DateTime lastUpdated;
 
   ExpenseDraft({
@@ -49,6 +50,7 @@ class ExpenseDraft {
     this.payerName = 'You',
     this.isMultiplePayers = false,
     this.payerAmounts = const {},
+    this.isPersonal = false,
     DateTime? lastUpdated,
   })  : date = date ?? DateTime.now(),
         lastUpdated = lastUpdated ?? DateTime.now();
@@ -89,6 +91,7 @@ class ExpenseDraft {
         'payerName': payerName,
         'isMultiplePayers': isMultiplePayers,
         'payerAmounts': payerAmounts,
+        'isPersonal': isPersonal,
         'lastUpdated': lastUpdated.toIso8601String(),
       };
 
@@ -139,6 +142,7 @@ class ExpenseDraft {
             (k, v) => MapEntry(k.toString(), (v as num).toDouble()),
           ) ??
           {},
+      isPersonal: json['isPersonal'] as bool? ?? false,
       lastUpdated: json['lastUpdated'] != null
           ? DateTime.tryParse(json['lastUpdated'] as String) ?? DateTime.now()
           : DateTime.now(),

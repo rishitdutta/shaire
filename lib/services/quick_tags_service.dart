@@ -2,6 +2,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'logger_service.dart';
+import 'widget_sync_service.dart';
 
 /// Quick-expense tags. Stored on the account (`profiles.quick_tags`) so they
 /// follow the user to a new device, with a per-user local copy so they still
@@ -73,6 +74,7 @@ class QuickTagsService {
             .toList();
         if (remote != null && remote.isNotEmpty) {
           await _writeLocal(uid, remote);
+          await WidgetSyncService.instance.syncQuickTags(remote);
           return remote;
         }
         // Nothing on the account yet: upload what this device has.
@@ -93,6 +95,7 @@ class QuickTagsService {
     final uid = _userId;
     try {
       await _writeLocal(uid, tags);
+      await WidgetSyncService.instance.syncQuickTags(tags);
     } catch (_) {}
     if (uid == null) return;
     try {

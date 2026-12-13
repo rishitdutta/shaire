@@ -7,7 +7,7 @@ class ExpenseSummaryBar extends StatelessWidget {
   final String formattedTotal;
   final String payerSummary;
   final bool isDefaultPayer;
-  final VoidCallback onTapPayer;
+  final VoidCallback? onTapPayer;
   final String statusText;
   final bool isBalanced;
   final String? groupName;
@@ -17,7 +17,7 @@ class ExpenseSummaryBar extends StatelessWidget {
     required this.formattedTotal,
     required this.payerSummary,
     required this.isDefaultPayer,
-    required this.onTapPayer,
+    this.onTapPayer,
     required this.statusText,
     required this.isBalanced,
     this.groupName,
@@ -119,11 +119,12 @@ class ExpenseSummaryBar extends StatelessWidget {
                           ],
                         ),
                       ),
-                      Icon(
-                        Icons.expand_more,
-                        size: 16,
-                        color: payerFgColor,
-                      ),
+                      if (onTapPayer != null)
+                        Icon(
+                          Icons.expand_more,
+                          size: 16,
+                          color: payerFgColor,
+                        ),
                     ],
                   ),
                 ),

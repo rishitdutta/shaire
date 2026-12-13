@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:widgetbook/widgetbook.dart';
 import 'providers/currency_provider.dart';
+import 'services/expense_draft_service.dart';
 import 'theme/theme.dart';
+import 'widgets/draft_expense_card.dart';
 import 'widgets/friend_quick_action_modal.dart';
 import 'widgets/edit_tags_dialog.dart';
+import 'widgets/paid_breakdown_pie_card.dart';
 import 'widgets/split_options_widget.dart';
 
 void main() {
@@ -275,6 +278,98 @@ class ShaireWidgetbookApp extends StatelessWidget {
                 WidgetbookUseCase(
                   name: 'Equal Split with Multi-Payers',
                   builder: (context) => const _SplitOptionsDemoWrapper(),
+                ),
+              ],
+            ),
+          ],
+        ),
+        WidgetbookFolder(
+          name: 'Cards & Charts (Rehaul)',
+          children: [
+            WidgetbookComponent(
+              name: 'DraftExpenseCard',
+              useCases: [
+                WidgetbookUseCase(
+                  name: 'Material 3 Draft Banner',
+                  builder: (context) => _WidgetbookWrapper(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 480),
+                        child: DraftExpenseCard(
+                          draft: ExpenseDraft(
+                            description: 'Team Coffee Run',
+                            totalAmount: 420.50,
+                          ),
+                          formattedAmount: '₹420.50',
+                          onResume: () {},
+                          onDiscard: () {},
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            WidgetbookComponent(
+              name: 'PaidBreakdownPieCard (Rounded)',
+              useCases: [
+                WidgetbookUseCase(
+                  name: 'Rounded Donut Breakdown',
+                  builder: (context) => _WidgetbookWrapper(
+                    child: SingleChildScrollView(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 480),
+                          child: PaidBreakdownPieCard(
+                            totalExpensesCount: 12,
+                            totalAmount: 4850,
+                            formatAmount: (v) => '₹${v.toStringAsFixed(0)}',
+                            slices: const [
+                              PaidSlice(
+                                label: 'You',
+                                amount: 2450,
+                                color: Color(0xFF477326),
+                              ),
+                              PaidSlice(
+                                label: 'Alice',
+                                amount: 1500,
+                                color: Color(0xFF0E4A7B),
+                              ),
+                              PaidSlice(
+                                label: 'Bob',
+                                amount: 900,
+                                color: Color(0xFF8C2D19),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        WidgetbookFolder(
+          name: 'Personal Expense',
+          children: [
+            WidgetbookComponent(
+              name: 'Personal Quick Modal',
+              useCases: [
+                WidgetbookUseCase(
+                  name: 'Personal Mode',
+                  builder: (context) => _WidgetbookWrapper(
+                    child: Center(
+                      child: ElevatedButton.icon(
+                        onPressed: () {
+                          FriendQuickActionModal.showPersonal(context);
+                        },
+                        icon: const Icon(Icons.person_outline),
+                        label: const Text('Open Personal Quick Expense'),
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),

@@ -3,11 +3,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shaire/database/group_event.dart';
+import 'package:shaire/models/ledger_rows.dart';
 import 'package:shaire/providers/currency_provider.dart';
+import 'package:shaire/services/balance_service.dart';
 import 'package:shaire/services/deep_link_service.dart';
+import 'package:shaire/services/expense_draft_service.dart';
 import 'package:shaire/services/quick_access_service.dart';
+import 'package:shaire/services/widget_sync_service.dart';
+import 'package:shaire/widgets/draft_expense_card.dart';
 import 'package:shaire/widgets/friend_quick_action_modal.dart';
 import 'package:shaire/widgets/home_quick_access_row.dart';
+import 'package:shaire/widgets/paid_breakdown_pie_card.dart';
 import 'package:shaire/widgets/receipt_scanner_section.dart';
 import 'package:shaire/widgets/split_options_widget.dart';
 
@@ -50,6 +56,29 @@ void main() {
 
       expect(WidgetLaunchAction.parseUri(Uri.parse('https://example.com')), isNull);
       expect(WidgetLaunchAction.parseUri(Uri.parse('shaire://quick-expense')), isNull);
+    });
+
+    test('parses group, personal add-expense, and personal-expense URIs', () {
+      final group = WidgetLaunchAction.parseUri(Uri.parse('shaire://group/42'));
+      expect(group, isNotNull);
+      expect(group!.type, WidgetActionType.groupDetails);
+      expect(group.groupId, 42);
+
+      final personalFull = WidgetLaunchAction.parseUri(
+        Uri.parse('shaire://add-expense?personal=true&scan=true'),
+      );
+      expect(personalFull, isNotNull);
+      expect(personalFull!.type, WidgetActionType.addExpense);
+      expect(personalFull.personal, isTrue);
+      expect(personalFull.scanReceipt, isTrue);
+
+      final personalQuick = WidgetLaunchAction.parseUri(
+        Uri.parse('shaire://personal-expense?tag=Coffee'),
+      );
+      expect(personalQuick, isNotNull);
+      expect(personalQuick!.type, WidgetActionType.personalExpense);
+      expect(personalQuick.personal, isTrue);
+      expect(personalQuick.tag, 'Coffee');
     });
   });
 
@@ -313,5 +342,118 @@ void main() {
     expect(find.text('Ski weekend'), findsOneWidget);
     expect(find.text('SOON'), findsOneWidget);
     expect(find.text('Starts Dec 15'), findsOneWidget);
+  });
+
+  testWidgets('FriendQuickActionModal personal mode hides split controls',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => CurrencyProvider(),
+        child: const MaterialApp(
+          home: Scaffold(
+            body: FriendQuickActionModal(
+              friend: {'id': 'you', 'full_name': 'Personal'},
+              isPersonal: true,
+              initialDescription: 'Coffee',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Personal Expense'), findsOneWidget);
+    expect(find.text('Add Personal Expense'), findsOneWidget);
+    expect(find.text('Paid by:'), findsNothing);
+    expect(find.text('50 / 50'), findsNothing);
+  });
+
+  testWidgets('DraftExpenseCard and PaidBreakdownPieCard render cleanly',
+      (WidgetTester tester) async {
+    bool resumed = false;
+    bool discarded = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                DraftExpenseCard(
+                  draft: ExpenseDraft(
+                    description: 'Groceries',
+                    totalAmount: 250.0,
+                  ),
+                  formattedAmount: '₹250.00',
+                  onResume: () => resumed = true,
+                  onDiscard: () => discarded = true,
+                ),
+                PaidBreakdownPieCard(
+                  totalExpensesCount: 2,
+                  totalAmount: 500.0,
+                  formatAmount: (v) => '₹${v.toStringAsFixed(0)}',
+                  slices: const [
+                    PaidSlice(label: 'You', amount: 300, color: Colors.green),
+                    PaidSlice(label: 'Bob', amount: 200, color: Colors.blue),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('DRAFT'), findsOneWidget);
+    expect(find.text('Groceries'), findsOneWidget);
+    expect(find.text('₹250.00'), findsOneWidget);
+    expect(find.text('Who Paid'), findsOneWidget);
+
+    await tester.tap(find.text('Resume'));
+    await tester.tap(find.byTooltip('Discard draft'));
+    await tester.pump();
+    expect(resumed, isTrue);
+    expect(discarded, isTrue);
+  });
+
+  test('PinnedWidgetFriend includes light/dark profile colors and solo expense yields zero balances',
+      () {
+    final friend = PinnedWidgetFriend.fromFriendMap(
+      {'id': 'friend-123', 'full_name': 'Alice Smith', 'net_balance': 50.0},
+      'INR',
+    );
+    final json = friend.toJson();
+    expect(json['avatarBgLight'], isA<int>());
+    expect(json['avatarFgLight'], isA<int>());
+    expect(json['avatarBgDark'], isA<int>());
+    expect(json['avatarFgDark'], isA<int>());
+    expect(json['avatarBgLight'], isNot(equals(json['avatarBgDark'])));
+
+    // 1-participant personal expense should never affect counterparty nets.
+    final nets = BalanceService.computeNets(
+      currentUserId: 'u1',
+      myRows: const [
+        ParticipantRow(
+          expenseId: 99,
+          userId: 'u1',
+          shareAmount: 180.0,
+          paidAmount: 180.0,
+        ),
+      ],
+      allParticipants: const [
+        ParticipantRow(
+          expenseId: 99,
+          userId: 'u1',
+          shareAmount: 180.0,
+          paidAmount: 180.0,
+        ),
+      ],
+      expenses: const [
+        ExpenseAmount(id: 99, totalAmount: 180.0, currency: 'INR'),
+      ],
+      payments: const [],
+      fallbackCurrency: 'INR',
+    );
+    expect(nets, isEmpty);
   });
 }

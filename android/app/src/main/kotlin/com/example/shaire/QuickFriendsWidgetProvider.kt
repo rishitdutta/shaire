@@ -3,6 +3,7 @@ package com.example.shaire
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.net.Uri
 import android.view.View
 import android.widget.RemoteViews
@@ -14,16 +15,17 @@ class QuickFriendsWidgetProvider : HomeWidgetProvider() {
 
     private data class SlotIds(
         val containerId: Int,
+        val avatarBgId: Int,
         val initialsId: Int,
         val nameId: Int,
         val balanceId: Int,
     )
 
     private val slots = listOf(
-        SlotIds(R.id.slot_0, R.id.slot_0_initials, R.id.slot_0_name, R.id.slot_0_balance),
-        SlotIds(R.id.slot_1, R.id.slot_1_initials, R.id.slot_1_name, R.id.slot_1_balance),
-        SlotIds(R.id.slot_2, R.id.slot_2_initials, R.id.slot_2_name, R.id.slot_2_balance),
-        SlotIds(R.id.slot_3, R.id.slot_3_initials, R.id.slot_3_name, R.id.slot_3_balance),
+        SlotIds(R.id.slot_0, R.id.slot_0_avatar_bg, R.id.slot_0_initials, R.id.slot_0_name, R.id.slot_0_balance),
+        SlotIds(R.id.slot_1, R.id.slot_1_avatar_bg, R.id.slot_1_initials, R.id.slot_1_name, R.id.slot_1_balance),
+        SlotIds(R.id.slot_2, R.id.slot_2_avatar_bg, R.id.slot_2_initials, R.id.slot_2_name, R.id.slot_2_balance),
+        SlotIds(R.id.slot_3, R.id.slot_3_avatar_bg, R.id.slot_3_initials, R.id.slot_3_name, R.id.slot_3_balance),
     )
 
     override fun onUpdate(
@@ -35,6 +37,8 @@ class QuickFriendsWidgetProvider : HomeWidgetProvider() {
         val signedIn = widgetData.getBoolean("shaire_signed_in", false)
         val rawJson = widgetData.getString("shaire_pinned_friends_json", "[]") ?: "[]"
         val friends = runCatching { JSONArray(rawJson) }.getOrElse { JSONArray() }
+        val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.widget_quick_friends)
@@ -98,7 +102,22 @@ class QuickFriendsWidgetProvider : HomeWidgetProvider() {
                     val formattedBalance = item.optString("formattedBalance", "Settled")
                     val direction = item.optString("balanceDirection", "zero")
 
+                    val defaultBg = ContextCompat.getColor(context, R.color.widget_avatar_bg)
+                    val defaultFg = ContextCompat.getColor(context, R.color.widget_on_primary)
+                    val bgColor = if (isNight) {
+                        item.optInt("avatarBgDark", defaultBg)
+                    } else {
+                        item.optInt("avatarBgLight", defaultBg)
+                    }
+                    val fgColor = if (isNight) {
+                        item.optInt("avatarFgDark", defaultFg)
+                    } else {
+                        item.optInt("avatarFgLight", defaultFg)
+                    }
+
                     views.setTextViewText(slot.initialsId, initials)
+                    views.setTextColor(slot.initialsId, fgColor)
+                    views.setInt(slot.avatarBgId, "setColorFilter", bgColor)
                     views.setTextViewText(slot.nameId, firstName)
                     views.setTextViewText(slot.balanceId, formattedBalance)
 
@@ -115,6 +134,8 @@ class QuickFriendsWidgetProvider : HomeWidgetProvider() {
                         .appendQueryParameter("friendId", id)
                         .appendQueryParameter("name", name)
                         .appendQueryParameter("isCustom", isCustom.toString())
+                        .appendQueryParameter("bgColor", bgColor.toString())
+                        .appendQueryParameter("fgColor", fgColor.toString())
                         .apply {
                             if (linkedUserId.isNotEmpty()) {
                                 appendQueryParameter("linkedUserId", linkedUserId)
@@ -124,7 +145,7 @@ class QuickFriendsWidgetProvider : HomeWidgetProvider() {
 
                     views.setOnClickPendingIntent(
                         slot.containerId,
-                        WidgetLaunchHelper.launchActivityPendingIntent(
+                        WidgetLaunchHelper.launchQuickPopupPendingIntent(
                             context,
                             (appWidgetId * 10) + index + 100,
                             uri,

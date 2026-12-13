@@ -21,7 +21,28 @@ internal object WidgetLaunchHelper {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
+        return buildPendingIntent(context, requestCode, intent)
+    }
 
+    fun launchQuickPopupPendingIntent(
+        context: Context,
+        requestCode: Int,
+        uri: Uri,
+    ): PendingIntent {
+        val intent = Intent(context, QuickExpensePopupActivity::class.java).apply {
+            data = uri
+            action = Intent.ACTION_VIEW
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TASK
+        }
+        return buildPendingIntent(context, requestCode, intent)
+    }
+
+    private fun buildPendingIntent(
+        context: Context,
+        requestCode: Int,
+        intent: Intent,
+    ): PendingIntent {
         var flags = PendingIntent.FLAG_UPDATE_CURRENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             flags = flags or PendingIntent.FLAG_IMMUTABLE

@@ -5,6 +5,7 @@ import 'screens/home_screen.dart';
 import 'screens/groups_screen.dart';
 import 'screens/add_expense_screen.dart';
 import 'screens/event_details_screen.dart';
+import 'screens/group_details_screen.dart';
 import 'screens/expenses_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/landing_screen.dart';
@@ -405,6 +406,7 @@ class _MainScreenState extends State<MainScreen> {
           MaterialPageRoute(
             builder: (_) => AddExpenseScreen(
               initialScanReceipt: action.scanReceipt,
+              initialPersonalMode: action.personal,
               groupId: action.groupId,
               groupName: action.groupName,
               eventId: action.eventId,
@@ -412,6 +414,17 @@ class _MainScreenState extends State<MainScreen> {
               eventCurrency: action.eventCurrency,
             ),
           ),
+        );
+        break;
+      case WidgetActionType.personalExpense:
+        await FriendQuickActionModal.showPersonal(
+          context,
+          initialDescription: action.tag,
+          onExpenseAdded: () {
+            if (!mounted) return;
+            Provider.of<ExpenseProvider>(context, listen: false)
+                .fetchExpenses(force: true);
+          },
         );
         break;
       case WidgetActionType.quickExpense:
@@ -471,6 +484,20 @@ class _MainScreenState extends State<MainScreen> {
             MaterialPageRoute(
               builder: (_) => EventDetailsScreen(
                 eventId: action.eventId!,
+                groupId: action.groupId!,
+              ),
+            ),
+          );
+        }
+        break;
+      case WidgetActionType.groupDetails:
+        if (action.groupId != null) {
+          unawaited(
+              QuickAccessService.instance.recordGroupAccess(action.groupId!));
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => GroupDetailsScreen(
                 groupId: action.groupId!,
               ),
             ),
@@ -552,10 +579,6 @@ class _MainScreenState extends State<MainScreen> {
     if (!mounted) return;
 
     final friends = friendProvider.friends;
-    if (friends.isEmpty) {
-      _openAddExpense();
-      return;
-    }
 
     final selected = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
@@ -564,7 +587,7 @@ class _MainScreenState extends State<MainScreen> {
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.6,
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -573,31 +596,59 @@ class _MainScreenState extends State<MainScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                 child: Text(
-                  'Quick Expense With…',
+                  'Quick Expense',
                   style: Theme.of(ctx).textTheme.titleLarge,
                 ),
               ),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: friends.length,
-                  itemBuilder: (ctx, i) {
-                    final f = friends[i];
-                    final name =
-                        (f['full_name'] ?? f['username'] ?? 'Friend').toString();
-                    return ListTile(
-                      leading: CircleAvatar(
-                        child: Text(
-                          name.isNotEmpty ? name[0].toUpperCase() : '?',
-                        ),
-                      ),
-                      title: Text(name),
-                      trailing: const Icon(Icons.add, size: 20),
-                      onTap: () => Navigator.pop(ctx, f),
-                    );
-                  },
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor:
+                      Theme.of(ctx).colorScheme.primaryContainer,
+                  child: Icon(
+                    Icons.person_outline,
+                    color: Theme.of(ctx).colorScheme.onPrimaryContainer,
+                  ),
                 ),
+                title: const Text(
+                  'Personal Expense',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text('Track a solo expense just for you'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pop(ctx, const {'_personal': true}),
               ),
+              if (friends.isNotEmpty) ...[
+                Divider(height: 8, color: Theme.of(ctx).dividerColor),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: friends.length,
+                    itemBuilder: (ctx, i) {
+                      final f = friends[i];
+                      final name =
+                          (f['full_name'] ?? f['username'] ?? 'Friend')
+                              .toString();
+                      final fid = (f['id'] ?? name).toString();
+                      final avatar = AppPalette.avatarColors(ctx, fid);
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: avatar.background,
+                          child: Text(
+                            name.isNotEmpty ? name[0].toUpperCase() : '?',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: avatar.foreground,
+                            ),
+                          ),
+                        ),
+                        title: Text(name),
+                        trailing: const Icon(Icons.add, size: 20),
+                        onTap: () => Navigator.pop(ctx, f),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -605,6 +656,17 @@ class _MainScreenState extends State<MainScreen> {
     );
 
     if (selected != null && mounted) {
+      if (selected['_personal'] == true) {
+        await FriendQuickActionModal.showPersonal(
+          context,
+          onExpenseAdded: () {
+            if (!mounted) return;
+            final exp = Provider.of<ExpenseProvider>(context, listen: false);
+            exp.fetchExpenses(force: true);
+          },
+        );
+        return;
+      }
       await FriendQuickActionModal.show(
         context,
         friend: selected,
@@ -648,6 +710,7 @@ class _MainScreenState extends State<MainScreen> {
 
     final theme = Theme.of(context);
     final bgColor = theme.scaffoldBackgroundColor;
+    final bottomBarHeight = 64.0 + MediaQuery.paddingOf(context).bottom;
 
     final body = IndexedStack(
       index: _stackIndex,
@@ -683,7 +746,7 @@ class _MainScreenState extends State<MainScreen> {
                 left: 0,
                 right: 0,
                 bottom: 0,
-                height: 96,
+                height: bottomBarHeight + 48,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
@@ -693,9 +756,9 @@ class _MainScreenState extends State<MainScreen> {
                         colors: [
                           bgColor.withValues(alpha: 0.0),
                           bgColor.withValues(alpha: 0.55),
-                          bgColor.withValues(alpha: 0.85),
+                          bgColor.withValues(alpha: 0.90),
                         ],
-                        stops: const [0.0, 0.55, 1.0],
+                        stops: const [0.0, 0.45, 1.0],
                       ),
                     ),
                   ),

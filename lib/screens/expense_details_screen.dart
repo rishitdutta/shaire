@@ -687,10 +687,18 @@ class _ExpenseDetailsScreenState extends State<ExpenseDetailsScreen> {
                           visualDensity: VisualDensity.compact,
                         ),
                         Chip(
-                          avatar: const Icon(Icons.pie_chart_outline, size: 16),
+                          avatar: Icon(
+                            _participants.length == 1 &&
+                                    !widget.expense.isSettlement
+                                ? Icons.person_outline
+                                : Icons.pie_chart_outline,
+                            size: 16,
+                          ),
                           label: Text(widget.expense.isSettlement
                               ? 'SETTLEMENT'
-                              : '${widget.expense.splitType.toUpperCase()} SPLIT'),
+                              : (_participants.length == 1
+                                  ? 'PERSONAL'
+                                  : '${widget.expense.splitType.toUpperCase()} SPLIT')),
                           visualDensity: VisualDensity.compact,
                         ),
                         Chip(

@@ -22,6 +22,7 @@ class SplitOptionsWidget extends StatefulWidget {
   final Map<String, double> payerAmounts;
   final String? payerSummary;
   final VoidCallback? onTapPayer;
+  final bool isPersonalMode;
 
   const SplitOptionsWidget({
     super.key,
@@ -38,6 +39,7 @@ class SplitOptionsWidget extends StatefulWidget {
     this.payerAmounts = const {},
     this.payerSummary,
     this.onTapPayer,
+    this.isPersonalMode = false,
   });
 
   @override
@@ -193,6 +195,48 @@ class _SplitOptionsWidgetState extends State<SplitOptionsWidget> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+
+    if (widget.isPersonalMode) {
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 17,
+                backgroundColor: colorScheme.primaryContainer,
+                child: Icon(
+                  Icons.person_outline,
+                  size: 18,
+                  color: colorScheme.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Personal Expense',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      '100% yours · Paid by You',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     if (widget.selectedContacts.isEmpty) {
       return Card(

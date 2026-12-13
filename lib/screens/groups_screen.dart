@@ -348,6 +348,10 @@ class _GroupsScreenState extends State<GroupsScreen>
                                   icon: Icon(Icons.check,
                                       color:
                                           AppSemanticColors.positive(context)),
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(
+                                      minWidth: 36, minHeight: 36),
+                                  padding: EdgeInsets.zero,
                                   //tooltip: 'Accept',
                                   onPressed: () async {
                                     try {
@@ -379,6 +383,10 @@ class _GroupsScreenState extends State<GroupsScreen>
                                   icon: Icon(Icons.close,
                                       color:
                                           AppSemanticColors.negative(context)),
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(
+                                      minWidth: 36, minHeight: 36),
+                                  padding: EdgeInsets.zero,
                                   //tooltip: 'Reject',
                                   onPressed: () async {
                                     //final messenger = ScaffoldMessenger.of(context);

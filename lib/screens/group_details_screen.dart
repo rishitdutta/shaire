@@ -226,6 +226,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: const Text('Add Members'),
+          contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 0),
           content: SizedBox(
             width: double.maxFinite,
             child: ListView.builder(
@@ -242,6 +243,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                 final checked = selectedIds.contains(id);
                 return CheckboxListTile(
                   value: checked,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  visualDensity: VisualDensity.compact,
                   title: Text(name),
                   subtitle: isNameOnly
                       ? const Text('Name only')
@@ -1586,6 +1589,10 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                       IconButton.filledTonal(
                         onPressed: _copyInvite,
                         tooltip: 'Copy invite code',
+                        style: IconButton.styleFrom(
+                          backgroundColor: colorScheme.secondaryContainer,
+                          foregroundColor: colorScheme.onSecondaryContainer,
+                        ),
                         icon: const Icon(Icons.copy, size: 18),
                       ),
                     ],
@@ -1642,7 +1649,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                 const SizedBox(width: 16),
                                 Icon(
                                   Icons.copy,
-                                  color: colorScheme.primary,
+                                  color: AppSemanticColors.positive(context),
                                 ),
                               ],
                             ),
@@ -1694,10 +1701,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                 horizontal: 16,
                                 vertical: 4,
                               ),
-                              child: Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: ListTile(
-                                  onTap: isCurrentUser
+                              child: ListTile(
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 4,
+                                ),
+                                onTap: isCurrentUser
                                       ? null
                                       : () {
                                           Navigator.push(
@@ -1904,6 +1913,14 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                                   color: colorScheme
                                                       .onSurfaceVariant,
                                                 ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  minWidth: 34,
+                                                  minHeight: 34,
+                                                ),
+                                                padding: EdgeInsets.zero,
                                                 tooltip: 'Remove member',
                                                 onPressed: () =>
                                                     _confirmRemoveMember(
@@ -1919,7 +1936,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                           ],
                                         ),
                                   isThreeLine: !isCurrentUser,
-                                ),
                               ),
                             );
                           },
@@ -2277,6 +2293,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                       for (final m in _members)
                         CheckboxListTile(
                           dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 12),
                           controlAffinity: ListTileControlAffinity.trailing,
                           title: Text(_memberName(m['user_id'] as String)),
                           value: _selectedDebtMemberIds

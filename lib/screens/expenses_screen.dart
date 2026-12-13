@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shaire/providers/prediction_provider.dart';
 import '../providers/currency_provider.dart';
+import '../widgets/draft_expense_card.dart';
+import '../widgets/friend_quick_action_modal.dart';
 import '../widgets/weekly_spending_chart.dart';
 import '../widgets/category_breakdown_list.dart';
 import '../widgets/loading_spinner.dart';
@@ -22,6 +24,8 @@ class ExpensesScreen extends StatefulWidget {
   State<ExpensesScreen> createState() => _ExpensesScreenState();
 }
 
+enum _RecentFilter { all, personal, shared }
+
 class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
   bool _isLoading = true;
   bool _hasLoadedOnce = false;
@@ -38,6 +42,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
   List<Expense> _cachedRecentExpenses = [];
   List<Expense>? _lastProcessedExpenses;
   ExpenseDraft? _activeDraft;
+  _RecentFilter _recentFilter = _RecentFilter.all;
 
   @override
   void initState() {
@@ -64,6 +69,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
   @override
   void didPopNext() {
     super.didPopNext();
+    _checkDraft();
     _fetchExpenses();
   }
 
@@ -274,10 +280,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
     _highestCategory = highCat;
     _lowestCategory = lowCat;
 
-    // Precompute recent expenses (top 5 sorted by date)
+    // Precompute recent expenses (top 12 sorted by date so Personal/Shared filters have items)
     _cachedRecentExpenses = (allExpenses.where((e) => !e.isSettlement).toList()
           ..sort((a, b) => b.date.compareTo(a.date)))
-        .take(5)
+        .take(12)
         .toList();
   }
 
@@ -621,6 +627,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
 
   Widget _buildRecentExpenses(
       BuildContext context, CurrencyProvider currencyProvider) {
+    final expenseProvider = Provider.of<ExpenseProvider>(context);
+    final filtered = _cachedRecentExpenses.where((e) {
+      if (_recentFilter == _RecentFilter.personal) {
+        return expenseProvider.isPersonalExpense(e);
+      }
+      if (_recentFilter == _RecentFilter.shared) {
+        return !expenseProvider.isPersonalExpense(e);
+      }
+      return true;
+    }).take(5).toList();
+
     return Card(
       elevation: 2,
       shape: RoundedRectangleBorder(
@@ -631,30 +648,88 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Recent Expenses',
-              style: Theme.of(context).textTheme.titleLarge,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Recent Expenses',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    FriendQuickActionModal.showPersonal(
+                      context,
+                      onExpenseAdded: () {
+                        if (mounted) _fetchExpenses();
+                      },
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                  ),
+                  icon: const Icon(Icons.person_add_alt_1_outlined, size: 16),
+                  label: const Text('Personal', style: TextStyle(fontSize: 12)),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
+            SegmentedButton<_RecentFilter>(
+              segments: const [
+                ButtonSegment<_RecentFilter>(
+                  value: _RecentFilter.all,
+                  label: Text('All'),
+                ),
+                ButtonSegment<_RecentFilter>(
+                  value: _RecentFilter.personal,
+                  label: Text('Personal'),
+                ),
+                ButtonSegment<_RecentFilter>(
+                  value: _RecentFilter.shared,
+                  label: Text('Shared'),
+                ),
+              ],
+              selected: {_recentFilter},
+              showSelectedIcon: false,
+              onSelectionChanged: (sel) {
+                setState(() => _recentFilter = sel.first);
+              },
+              style: SegmentedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+            const SizedBox(height: 10),
             if (_activeDraft != null) ...[
               _buildDraftItem(context, currencyProvider),
               const SizedBox(height: 12),
             ],
-            _cachedRecentExpenses.isEmpty && _activeDraft == null
-                ? const Center(
+            filtered.isEmpty && _activeDraft == null
+                ? Center(
                     child: Padding(
-                      padding: EdgeInsets.all(16.0),
-                      child: Text('No recent expenses'),
+                      padding: const EdgeInsets.all(16.0),
+                      child: Text(
+                        _recentFilter == _RecentFilter.personal
+                            ? 'No personal expenses yet'
+                            : 'No recent expenses',
+                      ),
                     ),
                   )
                 : Column(
-                    children: _cachedRecentExpenses.map((expense) {
+                    children: filtered.map((expense) {
+                      final isPersonal =
+                          expenseProvider.isPersonalExpense(expense);
                       return _buildExpenseItem(
                         context,
                         currencyProvider,
                         expense,
                         expense.description,
-                        _formatExpenseDate(expense.date),
+                        isPersonal
+                            ? '${_formatExpenseDate(expense.date)} · Personal'
+                            : _formatExpenseDate(expense.date),
                         expense.totalAmount,
                         expense.categoryName,
                         _getCategoryIcon(expense.categoryName),
@@ -670,110 +745,49 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
   Widget _buildDraftItem(
       BuildContext context, CurrencyProvider currencyProvider) {
     final draft = _activeDraft!;
-    final desc = draft.description.trim().isNotEmpty
-        ? draft.description.trim()
-        : 'Untitled Expense';
-    final amountText = (draft.totalAmount != null && draft.totalAmount! > 0)
-        ? currencyProvider.format(draft.totalAmount!)
-        : 'Draft in progress';
+    final formattedAmount =
+        (draft.totalAmount != null && draft.totalAmount! > 0)
+            ? currencyProvider.format(draft.totalAmount!)
+            : '';
 
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.amber.shade600, width: 1.5),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: Colors.amber.shade700,
-              borderRadius: BorderRadius.circular(6),
+    return DraftExpenseCard(
+      draft: draft,
+      formattedAmount: formattedAmount,
+      onResume: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => const AddExpenseScreen(resumeDraft: true),
+          ),
+        ).then((_) => _checkDraft());
+      },
+      onDiscard: () async {
+        final confirm = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Discard Draft?'),
+            content: const Text(
+              'Are you sure you want to discard this unfinished expense?',
             ),
-            child: const Text(
-              'DRAFT',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 11,
-                letterSpacing: 0.5,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
               ),
-            ),
+              TextButton(
+                style: TextButton.styleFrom(
+                    foregroundColor: AppSemanticColors.negative(context)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Discard'),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  desc,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  amountText,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          TextButton.icon(
-            icon: const Icon(Icons.play_arrow, size: 18),
-            label: const Text('Resume'),
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.amber.shade900,
-              backgroundColor: Colors.amber.shade100,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            ),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) =>
-                      const AddExpenseScreen(resumeDraft: true),
-                ),
-              ).then((_) => _checkDraft());
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.close, size: 18, color: Colors.grey),
-            tooltip: 'Discard Draft',
-            onPressed: () async {
-              final confirm = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: const Text('Discard Draft?'),
-                  content: const Text(
-                    'Are you sure you want to discard this unfinished expense?',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Cancel'),
-                    ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                          foregroundColor: AppSemanticColors.negative(context)),
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Discard'),
-                    ),
-                  ],
-                ),
-              );
-              if (confirm == true) {
-                await ExpenseDraftService.clearDraft();
-                _checkDraft();
-              }
-            },
-          ),
-        ],
-      ),
+        );
+        if (confirm == true) {
+          await ExpenseDraftService.clearDraft();
+          _checkDraft();
+        }
+      },
     );
   }
 

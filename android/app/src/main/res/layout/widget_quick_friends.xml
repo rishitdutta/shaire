@@ -88,16 +88,27 @@
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="6dp">
 
-                <TextView
-                    android:id="@+id/slot_0_initials"
+                <FrameLayout
                     android:layout_width="30dp"
-                    android:layout_height="30dp"
-                    android:background="@drawable/widget_avatar_circle"
-                    android:gravity="center"
-                    android:text="A"
-                    android:textColor="@color/widget_on_primary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:layout_height="30dp">
+
+                    <ImageView
+                        android:id="@+id/slot_0_avatar_bg"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="Avatar"
+                        android:src="@drawable/widget_avatar_circle" />
+
+                    <TextView
+                        android:id="@+id/slot_0_initials"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:text="A"
+                        android:textColor="@color/widget_on_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </FrameLayout>
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -144,16 +155,27 @@
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="6dp">
 
-                <TextView
-                    android:id="@+id/slot_1_initials"
+                <FrameLayout
                     android:layout_width="30dp"
-                    android:layout_height="30dp"
-                    android:background="@drawable/widget_avatar_circle"
-                    android:gravity="center"
-                    android:text="B"
-                    android:textColor="@color/widget_on_primary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:layout_height="30dp">
+
+                    <ImageView
+                        android:id="@+id/slot_1_avatar_bg"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="Avatar"
+                        android:src="@drawable/widget_avatar_circle" />
+
+                    <TextView
+                        android:id="@+id/slot_1_initials"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:text="B"
+                        android:textColor="@color/widget_on_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </FrameLayout>
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -208,16 +230,27 @@
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="6dp">
 
-                <TextView
-                    android:id="@+id/slot_2_initials"
+                <FrameLayout
                     android:layout_width="30dp"
-                    android:layout_height="30dp"
-                    android:background="@drawable/widget_avatar_circle"
-                    android:gravity="center"
-                    android:text="C"
-                    android:textColor="@color/widget_on_primary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:layout_height="30dp">
+
+                    <ImageView
+                        android:id="@+id/slot_2_avatar_bg"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="Avatar"
+                        android:src="@drawable/widget_avatar_circle" />
+
+                    <TextView
+                        android:id="@+id/slot_2_initials"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:text="C"
+                        android:textColor="@color/widget_on_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </FrameLayout>
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -264,16 +297,27 @@
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="6dp">
 
-                <TextView
-                    android:id="@+id/slot_3_initials"
+                <FrameLayout
                     android:layout_width="30dp"
-                    android:layout_height="30dp"
-                    android:background="@drawable/widget_avatar_circle"
-                    android:gravity="center"
-                    android:text="D"
-                    android:textColor="@color/widget_on_primary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:layout_height="30dp">
+
+                    <ImageView
+                        android:id="@+id/slot_3_avatar_bg"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="Avatar"
+                        android:src="@drawable/widget_avatar_circle" />
+
+                    <TextView
+                        android:id="@+id/slot_3_initials"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:text="D"
+                        android:textColor="@color/widget_on_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </FrameLayout>
 
                 <LinearLayout
                     android:layout_width="0dp"

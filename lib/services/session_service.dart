@@ -63,6 +63,9 @@ class SessionService {
     _userId = auth.currentUser?.id;
     if (_userId != null) unawaited(LocalFriendDataUpload.uploadAll());
     _sub = auth.onAuthStateChange.listen((state) {
+      if (state.session != null) {
+        unawaited(WidgetSyncService.instance.syncPopupAuthSession(state.session!));
+      }
       final newId = state.session?.user.id;
       if (newId == _userId) return;
       final previous = _userId;

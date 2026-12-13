@@ -10,7 +10,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
@@ -66,6 +66,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".QuickExpensePopupActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.example.shaire.quickpopup"
+            android:theme="@style/QuickExpensePopupTheme"
+            android:windowSoftInputMode="adjustResize|stateVisible" />
+
         <receiver
             android:name=".AddExpenseWidgetProvider"
             android:exported="true"
@@ -88,6 +97,30 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/quick_friends_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".QuickAccessWidgetProvider"
+            android:exported="true"
+            android:label="Shaire Quick Access">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/quick_access_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".PersonalExpenseWidgetProvider"
+            android:exported="true"
+            android:label="Shaire Personal Expense">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/personal_expense_widget_info" />
         </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

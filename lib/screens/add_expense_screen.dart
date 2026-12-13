@@ -58,6 +58,7 @@ class AddExpenseScreen extends StatefulWidget {
   final Expense? editingExpense;
   final List<Map<String, dynamic>>? initialParticipants;
   final bool initialScanReceipt;
+  final bool initialPersonalMode;
 
   const AddExpenseScreen({
     super.key,
@@ -73,6 +74,7 @@ class AddExpenseScreen extends StatefulWidget {
     this.editingExpense,
     this.initialParticipants,
     this.initialScanReceipt = false,
+    this.initialPersonalMode = false,
   });
 
   @override
@@ -159,6 +161,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   bool _isMultiplePayers = false;
   Map<String, double> _payerAmounts = {};
   bool _isDiscardedOrSaved = false;
+  bool _isPersonal = false;
 
   /// Currency of this expense (defaults to the user's currency; an edited
   /// expense keeps its own).
@@ -179,6 +182,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget.editingExpense != null) return;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _saveCurrentDraft();
@@ -186,7 +190,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   }
 
   void _scheduleAutoSave() {
-    if (_isDiscardedOrSaved) return;
+    if (_isDiscardedOrSaved || widget.editingExpense != null) return;
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(milliseconds: 500), () {
       _saveCurrentDraft();
@@ -213,7 +217,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   }
 
   Future<void> _saveCurrentDraft() async {
-    if (_isDiscardedOrSaved) return;
+    if (_isDiscardedOrSaved || widget.editingExpense != null) return;
     if (!_hasMeaningfulContent) {
       await ExpenseDraftService.clearDraft();
       return;
@@ -243,6 +247,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       payerName: _payerName,
       isMultiplePayers: _isMultiplePayers,
       payerAmounts: _payerAmounts,
+      isPersonal: _isPersonal,
     );
     await ExpenseDraftService.saveDraft(draft);
   }
@@ -293,6 +298,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       _payerName = draft.payerName;
       _isMultiplePayers = draft.isMultiplePayers;
       _payerAmounts = Map<String, double>.from(draft.payerAmounts);
+      _isPersonal = draft.isPersonal;
 
       if (draft.splitType == 'exact' || draft.splitType == 'manual') {
         _splitType = SplitType.manual;
@@ -541,6 +547,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       _prefillForEdit(widget.editingExpense!);
     } else {
       _selectedCategory = 'Other';
+      if (widget.initialPersonalMode &&
+          widget.groupId == null &&
+          widget.friendId == null &&
+          (widget.initialSelectedFriends?.isEmpty ?? true)) {
+        _isPersonal = true;
+      }
       _checkAndLoadDraft();
     }
 
@@ -1011,6 +1023,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         _payerAmounts[py['id'] as String] = py['paid'] as double;
       }
     }
+
+    if (exp.groupId == null && _selectedContactsData.isEmpty) {
+      _isPersonal = true;
+    }
   }
 
   void _addSelectedContact(Map<String, dynamic> contact) {
@@ -1253,7 +1269,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         if (shouldDiscard == true) {
           _isDiscardedOrSaved = true;
           _debounceTimer?.cancel();
-          await ExpenseDraftService.clearDraft();
+          if (widget.editingExpense == null) {
+            await ExpenseDraftService.clearDraft();
+          }
           if (!context.mounted) return;
           Navigator.of(context).pop();
         }
@@ -1335,7 +1353,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     String statusText;
     bool isBalanced = true;
-    if (_splitType == SplitType.equal) {
+    if (_isPersonal) {
+      statusText = 'Personal (100% yours)';
+    } else if (_splitType == SplitType.equal) {
       statusText = 'Equal split';
     } else if (_splitType == SplitType.manual) {
       // Same arithmetic (cents, blank = 0) the save step enforces.
@@ -1374,12 +1394,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     return ExpenseSummaryBar(
       formattedTotal: _fmt(totalAmount),
-      payerSummary: _payerSummaryText,
-      isDefaultPayer: !_isMultiplePayers && _payerId == 'you',
-      onTapPayer: _showPayerSelectionDialog,
+      payerSummary: _isPersonal ? 'You (Personal)' : _payerSummaryText,
+      isDefaultPayer: _isPersonal || (!_isMultiplePayers && _payerId == 'you'),
+      onTapPayer: _isPersonal ? null : _showPayerSelectionDialog,
       statusText: statusText,
       isBalanced: isBalanced,
-      groupName: _activeGroupName,
+      groupName: _isPersonal ? null : _activeGroupName,
     );
   }
 
@@ -1590,6 +1610,26 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       selectedContacts: _selectedContactsData,
                       activeGroupName: _activeGroupName,
                       activeEventLabel: _activeEvent?.displayLabel ?? _activeEventName,
+                      isPersonalMode: _isPersonal,
+                      onPersonalModeChanged: (personal) {
+                        setState(() {
+                          _isPersonal = personal;
+                          if (personal) {
+                            _selectedContactsData.clear();
+                            _activeGroupId = null;
+                            _activeGroupName = null;
+                            _activeEventId = null;
+                            _activeEventName = null;
+                            _activeEvent = null;
+                            _payerId = 'you';
+                            _payerName = 'You';
+                            _isMultiplePayers = false;
+                            _payerAmounts.clear();
+                            _splitType = SplitType.equal;
+                          }
+                        });
+                        _scheduleAutoSave();
+                      },
                       onTapEvent:
                           _activeGroupId != null ? _showEventPickerSheet : null,
                       onClearEvent: _clearActiveEvent,
@@ -1646,6 +1686,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       isMultiplePayers: _isMultiplePayers,
                       payerAmounts: _payerAmounts,
                       payerSummary: _payerSummaryText,
+                      isPersonalMode: _isPersonal,
                       onTapPayer: _showPayerSelectionDialog,
                       onSplitTypeChanged: (type) {
                         setState(() {
@@ -2841,9 +2882,21 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       _showSaveError('You are signed out. Sign in again to save.');
       return;
     }
-    if (_selectedContactsData.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Please select at least one friend or group')));
+    if (!_isPersonal && _selectedContactsData.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+              'Select at least one friend/group, or switch to Personal'),
+          action: SnackBarAction(
+            label: 'Personal',
+            onPressed: () {
+              if (mounted) {
+                setState(() => _isPersonal = true);
+              }
+            },
+          ),
+        ),
+      );
       return;
     }
 

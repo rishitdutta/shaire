@@ -1,5 +1,6 @@
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+
+import 'rounded_donut_chart.dart';
 
 class PaidSlice {
   final String label;
@@ -77,27 +78,18 @@ class PaidBreakdownPieCard extends StatelessWidget {
               const SizedBox(height: 14),
               SizedBox(
                 height: 175,
-                child: PieChart(
-                  PieChartData(
-                    centerSpaceRadius: 44,
-                    sectionsSpace: 3,
-                    sections: [
-                      for (final s in positiveSlices)
-                        PieChartSectionData(
-                          value: s.amount,
-                          color: s.color,
-                          radius: 36,
-                          title: (s.amount / totalPaid) >= 0.06
-                              ? '${((s.amount / totalPaid) * 100).round()}%'
-                              : '',
-                          titleStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
-                        ),
-                    ],
-                  ),
+                child: RoundedDonutChart(
+                  centerSpaceRadius: 44,
+                  sectionThickness: 36,
+                  sectionSpace: 4,
+                  cornerRadius: 6,
+                  slices: [
+                    for (final s in positiveSlices)
+                      RoundedDonutSlice(
+                        value: s.amount,
+                        color: s.color,
+                      ),
+                  ],
                 ),
               ),
               const SizedBox(height: 14),

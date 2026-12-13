@@ -15,6 +15,8 @@ class ContactSelectorSection extends StatefulWidget {
   final String? activeEventLabel;
   final VoidCallback? onTapEvent;
   final VoidCallback? onClearEvent;
+  final bool isPersonalMode;
+  final ValueChanged<bool>? onPersonalModeChanged;
 
   const ContactSelectorSection({
     super.key,
@@ -30,6 +32,8 @@ class ContactSelectorSection extends StatefulWidget {
     this.activeEventLabel,
     this.onTapEvent,
     this.onClearEvent,
+    this.isPersonalMode = false,
+    this.onPersonalModeChanged,
   });
 
   @override
@@ -113,20 +117,23 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
               Row(
                 children: [
                   Icon(
-                    Icons.people_outline,
+                    widget.isPersonalMode
+                        ? Icons.person_outline
+                        : Icons.people_outline,
                     size: 20,
                     color: AppSemanticColors.positive(context),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Split With',
+                      widget.isPersonalMode ? 'Expense Type' : 'Split With',
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  if (widget.selectedContacts.isNotEmpty)
+                  if (!widget.isPersonalMode &&
+                      widget.selectedContacts.isNotEmpty)
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 2),
@@ -144,6 +151,65 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                     ),
                 ],
               ),
+              if (widget.onPersonalModeChanged != null) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment<bool>(
+                        value: false,
+                        icon: Icon(Icons.group_outlined, size: 16),
+                        label: Text('Shared'),
+                      ),
+                      ButtonSegment<bool>(
+                        value: true,
+                        icon: Icon(Icons.person_outline, size: 16),
+                        label: Text('Personal'),
+                      ),
+                    ],
+                    selected: {widget.isPersonalMode},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (sel) =>
+                        widget.onPersonalModeChanged!(sel.first),
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+              ],
+              if (widget.isPersonalMode) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.lock_outline,
+                        size: 16,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Just for you — included in your spending & analytics without creating friend balances.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else ...[
               if (hasGroup) ...[
                 const SizedBox(height: 10),
                 Wrap(
@@ -386,6 +452,7 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                     },
                   ),
                 ),
+              ],
             ],
           ),
         ),

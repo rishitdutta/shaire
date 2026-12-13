@@ -777,35 +777,38 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
                 if (val == 'delete') _confirmDeleteEvent();
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'edit',
                   child: Row(
                     children: [
-                      Icon(Icons.edit_outlined, size: 18),
-                      SizedBox(width: 8),
-                      Text('Edit event'),
+                      Icon(Icons.edit_outlined,
+                          size: 18, color: colorScheme.onSurface),
+                      const SizedBox(width: 8),
+                      const Text('Edit event'),
                     ],
                   ),
                 ),
                 if (ev.isActive)
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'end',
                     child: Row(
                       children: [
-                        Icon(Icons.flag_outlined, size: 18),
-                        SizedBox(width: 8),
-                        Text('End event'),
+                        Icon(Icons.flag_outlined,
+                            size: 18, color: colorScheme.onSurface),
+                        const SizedBox(width: 8),
+                        const Text('End event'),
                       ],
                     ),
                   )
                 else if (ev.isEnded)
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'reopen',
                     child: Row(
                       children: [
-                        Icon(Icons.play_arrow_outlined, size: 18),
-                        SizedBox(width: 8),
-                        Text('Reopen event'),
+                        Icon(Icons.play_arrow_outlined,
+                            size: 18, color: colorScheme.onSurface),
+                        const SizedBox(width: 8),
+                        const Text('Reopen event'),
                       ],
                     ),
                   ),
@@ -814,10 +817,12 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
                   child: Row(
                     children: [
                       Icon(
-                          ev.isArchived
-                              ? Icons.unarchive_outlined
-                              : Icons.archive_outlined,
-                          size: 18),
+                        ev.isArchived
+                            ? Icons.unarchive_outlined
+                            : Icons.archive_outlined,
+                        size: 18,
+                        color: colorScheme.onSurface,
+                      ),
                       const SizedBox(width: 8),
                       Text(ev.isArchived ? 'Unarchive' : 'Archive'),
                     ],

@@ -190,31 +190,45 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
                             style: theme.textTheme.bodySmall,
                           ),
                           const SizedBox(height: 12),
-                          Row(
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
                             children: [
-                              Expanded(
-                                child: FilledButton.tonalIcon(
-                                  onPressed: () => _pinWidget(
-                                    WidgetSyncService.androidAddExpenseProvider,
-                                    'Add Expense',
-                                  ),
-                                  icon: const Icon(Icons.add_circle_outline,
-                                      size: 18),
-                                  label: const Text('Add Expense'),
+                              FilledButton.tonalIcon(
+                                onPressed: () => _pinWidget(
+                                  WidgetSyncService.androidAddExpenseProvider,
+                                  'Add Expense',
                                 ),
+                                icon: const Icon(Icons.add_circle_outline,
+                                    size: 18),
+                                label: const Text('Add Expense'),
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: FilledButton.tonalIcon(
-                                  onPressed: () => _pinWidget(
-                                    WidgetSyncService
-                                        .androidQuickFriendsProvider,
-                                    'Quick Friends',
-                                  ),
-                                  icon: const Icon(Icons.people_outline,
-                                      size: 18),
-                                  label: const Text('Quick Friends'),
+                              FilledButton.tonalIcon(
+                                onPressed: () => _pinWidget(
+                                  WidgetSyncService.androidQuickFriendsProvider,
+                                  'Quick Friends',
                                 ),
+                                icon: const Icon(Icons.people_outline,
+                                    size: 18),
+                                label: const Text('Quick Friends'),
+                              ),
+                              FilledButton.tonalIcon(
+                                onPressed: () => _pinWidget(
+                                  WidgetSyncService.androidQuickAccessProvider,
+                                  'Quick Access',
+                                ),
+                                icon: const Icon(Icons.bolt_outlined, size: 18),
+                                label: const Text('Quick Access'),
+                              ),
+                              FilledButton.tonalIcon(
+                                onPressed: () => _pinWidget(
+                                  WidgetSyncService
+                                      .androidPersonalExpenseProvider,
+                                  'Personal Expense',
+                                ),
+                                icon:
+                                    const Icon(Icons.person_outline, size: 18),
+                                label: const Text('Personal'),
                               ),
                             ],
                           ),
@@ -324,22 +338,22 @@ class _WidgetSettingsScreenState extends State<WidgetSettingsScreen> {
                                 final balCur =
                                     friendProvider.friendBalanceCurrency(id);
 
+                                final avatarColors =
+                                    AppPalette.avatarColors(context, id);
                                 return CheckboxListTile(
                                   value: isSelected,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12),
                                   onChanged: (_) => _toggleFriend(id),
                                   secondary: CircleAvatar(
                                     radius: 17,
-                                    backgroundColor: isSelected
-                                        ? colorScheme.primaryContainer
-                                        : colorScheme.surfaceContainerHighest,
+                                    backgroundColor: avatarColors.background,
                                     child: Text(
                                       _initials(name),
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,
-                                        color: isSelected
-                                            ? colorScheme.onPrimaryContainer
-                                            : colorScheme.onSurfaceVariant,
+                                        color: avatarColors.foreground,
                                       ),
                                     ),
                                   ),

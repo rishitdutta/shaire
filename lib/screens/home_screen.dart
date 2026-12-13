@@ -13,7 +13,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/app_update_service.dart';
 import '../services/logger_service.dart';
 import '../services/quick_access_service.dart';
+import '../services/widget_sync_service.dart';
 import '../widgets/friend_quick_action_modal.dart';
+import '../widgets/draft_expense_card.dart';
 import '../widgets/home_quick_access_row.dart';
 import '../widgets/skeleton_loaders.dart';
 import '../widgets/update_dialog.dart';
@@ -45,6 +47,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _selectionMode = false;
   final Set<int> _selectedExpenseIds = {};
   ExpenseDraft? _activeDraft;
+  String? _lastQuickAccessSyncSig;
 
   @override
   void initState() {
@@ -396,99 +399,34 @@ class _HomeScreenState extends State<HomeScreen>
     final currencyProvider =
         Provider.of<CurrencyProvider>(context, listen: false);
     final draft = _activeDraft!;
-    final desc = draft.description.trim().isNotEmpty
-        ? draft.description.trim()
-        : 'Untitled Expense';
-    final amountText = (draft.totalAmount != null && draft.totalAmount! > 0)
-        ? currencyProvider.format(draft.totalAmount!)
-        : 'Draft in progress';
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final formattedAmount =
+        (draft.totalAmount != null && draft.totalAmount! > 0)
+            ? currencyProvider.format(draft.totalAmount!)
+            : '';
 
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: isDark ? 0.12 : 0.10),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-            color: Colors.amber.shade600.withValues(alpha: 0.7), width: 1.2),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: Colors.amber.shade700,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: const Text(
-              'DRAFT',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 11,
-                letterSpacing: 0.5,
-              ),
-            ),
+    return DraftExpenseCard(
+      draft: draft,
+      formattedAmount: formattedAmount,
+      onResume: () async {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => const AddExpenseScreen(resumeDraft: true),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  desc,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  amountText,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          TextButton.icon(
-            icon: const Icon(Icons.play_arrow, size: 18),
-            label: const Text('Resume'),
-            style: TextButton.styleFrom(
-              foregroundColor:
-                  isDark ? Colors.amber.shade200 : Colors.amber.shade900,
-              backgroundColor: Colors.amber.withValues(alpha: 0.18),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            ),
-            onPressed: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) =>
-                      const AddExpenseScreen(resumeDraft: true),
-                ),
-              );
-              _checkDraft();
-              if (!mounted) return;
-              _fetchData(force: true);
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.close, size: 18),
-            visualDensity: VisualDensity.compact,
-            tooltip: 'Discard Draft',
-            onPressed: () async {
-              final messenger = ScaffoldMessenger.of(context);
-              await ExpenseDraftService.clearDraft();
-              if (!mounted) return;
-              setState(() => _activeDraft = null);
-              messenger.showSnackBar(
-                const SnackBar(content: Text('Draft discarded')),
-              );
-            },
-          ),
-        ],
-      ),
+        );
+        _checkDraft();
+        if (!mounted) return;
+        _fetchData(force: true);
+      },
+      onDiscard: () async {
+        final messenger = ScaffoldMessenger.of(context);
+        await ExpenseDraftService.clearDraft();
+        if (!mounted) return;
+        setState(() => _activeDraft = null);
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Draft discarded')),
+        );
+      },
     );
   }
 
@@ -679,7 +617,9 @@ class _HomeScreenState extends State<HomeScreen>
         'id': expenseId,
         'expense': expense,
         'title': expense.description,
-        'action': expenseProvider.payerLabelFor(expense),
+        'action': expenseProvider.isPersonalExpense(expense)
+            ? 'Personal · You paid'
+            : expenseProvider.payerLabelFor(expense),
         'amount': expense.totalAmount,
         'icon': expense.isSettlement ? Icons.handshake : _getCategoryIcon(expense.categoryName),
       });
@@ -961,6 +901,34 @@ class _HomeScreenState extends State<HomeScreen>
             .where((g) => g['id'] == ongoingEvent.groupId)
             .firstOrNull?['name']
             ?.toString();
+
+    final qaSig = [
+      ongoingEvent?.id,
+      liveEvents.length,
+      topGroup?['id'],
+      for (final f in topFriends) ...[
+        f['id'],
+        friendProvider.friendBalances[f['id'].toString()]?['youAreOwed'],
+        friendProvider.friendBalances[f['id'].toString()]?['youOwe'],
+      ],
+    ].join('|');
+    if (_lastQuickAccessSyncSig != qaSig) {
+      _lastQuickAccessSyncSig = qaSig;
+      final fallbackCur =
+          Provider.of<CurrencyProvider>(context, listen: false).currencyCode;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(WidgetSyncService.instance.syncQuickAccess(
+          ongoingEvent: ongoingEvent,
+          liveEventCount: liveEvents.length,
+          topGroup: topGroup,
+          topFriends: topFriends,
+          friendBalances: friendProvider.friendBalances,
+          friendBalanceCurrency: friendProvider.friendBalanceCurrency,
+          fallbackCurrencyCode: fallbackCur,
+        ));
+      });
+    }
 
     return Padding(
       padding: const EdgeInsets.only(top: 16),

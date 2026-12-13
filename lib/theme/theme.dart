@@ -466,6 +466,7 @@ class AppTheme {
       elevation: 1,
     ),
     listTileTheme: const ListTileThemeData(
+      contentPadding: EdgeInsets.symmetric(horizontal: 16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(16)),
       ),
@@ -501,6 +502,18 @@ class AppTheme {
         fontSize: 15,
         height: 1.4,
         color: _lightTextSecondaryColor,
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: _lightCardColor,
+      surfaceTintColor: Colors.transparent,
+      iconColor: _lightTextPrimaryColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
+      textStyle: GoogleFonts.inter(
+        fontSize: 14,
+        color: _lightTextPrimaryColor,
       ),
     ),
     bottomSheetTheme: const BottomSheetThemeData(
@@ -712,6 +725,7 @@ class AppTheme {
       elevation: 1,
     ),
     listTileTheme: const ListTileThemeData(
+      contentPadding: EdgeInsets.symmetric(horizontal: 16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(16)),
       ),
@@ -748,6 +762,18 @@ class AppTheme {
         fontSize: 15,
         height: 1.4,
         color: _darkTextSecondaryColor,
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: const Color(0xFF2A2A2A),
+      surfaceTintColor: Colors.transparent,
+      iconColor: _darkTextPrimaryColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
+      textStyle: GoogleFonts.inter(
+        fontSize: 14,
+        color: _darkTextPrimaryColor,
       ),
     ),
     bottomSheetTheme: const BottomSheetThemeData(

@@ -146,4 +146,52 @@ class QuickExpenseService {
         'Quick expense $expenseId created with $friendName ($amount, splitEqually=$splitEqually)');
     return true;
   }
+
+  /// Creates a solo personal expense (no friends/groups, 100% paid and shared
+  /// by the signed-in user).
+  static Future<int> createPersonalExpense({
+    required double amount,
+    required String description,
+    required String currencyCode,
+    int categoryId = 7,
+    DateTime? date,
+    String? clientId,
+  }) async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) throw Exception("User not authenticated");
+
+    final effectiveDate = date ?? DateTime.now();
+    final effectiveDesc =
+        description.trim().isNotEmpty ? description.trim() : 'Personal expense';
+    final totalCents = Money.toCents(amount);
+    final roundedAmount = Money.fromCents(totalCents);
+
+    final expensePayload = {
+      'description': effectiveDesc,
+      'total_amount': roundedAmount,
+      'currency': currencyCode,
+      'date': effectiveDate.toIso8601String(),
+      'split_type': 'exact',
+      'kind': 'expense',
+      'category_id': categoryId,
+    };
+
+    final int expenseId = await ExpenseWriteService.save(
+      expense: expensePayload,
+      participants: [
+        {
+          'user_id': user.id,
+          'share_amount': roundedAmount,
+          'paid_amount': roundedAmount,
+          'settled': true,
+        },
+      ],
+      clientId: clientId ?? const Uuid().v4(),
+    );
+
+    DataCache.instance.invalidate('expenses');
+    LoggerService.info(
+        'Personal quick expense $expenseId created ($roundedAmount $currencyCode)');
+    return expenseId;
+  }
 }

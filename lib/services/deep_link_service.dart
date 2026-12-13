@@ -10,13 +10,16 @@ import 'logger_service.dart';
 enum WidgetActionType {
   addExpense,
   quickExpense,
+  personalExpense,
   configureWidgets,
   groupEvent,
+  groupDetails,
 }
 
 class WidgetLaunchAction {
   final WidgetActionType type;
   final bool scanReceipt;
+  final bool personal;
   final int? groupId;
   final String? groupName;
   final int? eventId;
@@ -31,6 +34,7 @@ class WidgetLaunchAction {
   const WidgetLaunchAction({
     required this.type,
     this.scanReceipt = false,
+    this.personal = false,
     this.groupId,
     this.groupName,
     this.eventId,
@@ -60,11 +64,18 @@ class WidgetLaunchAction {
         return WidgetLaunchAction(
           type: WidgetActionType.addExpense,
           scanReceipt: uri.queryParameters['scan'] == 'true',
+          personal: uri.queryParameters['personal'] == 'true',
           groupId: gid,
           groupName: uri.queryParameters['groupName'],
           eventId: eid,
           eventName: uri.queryParameters['eventName'],
           eventCurrency: uri.queryParameters['eventCurrency'],
+        );
+      case 'personal-expense':
+        return WidgetLaunchAction(
+          type: WidgetActionType.personalExpense,
+          personal: true,
+          tag: uri.queryParameters['tag'],
         );
       case 'quick-expense':
         final friendId = uri.queryParameters['friendId'];
@@ -82,10 +93,19 @@ class WidgetLaunchAction {
           type: WidgetActionType.configureWidgets,
         );
       case 'group':
-        // Supports shaire://group/<id>/event/<id> (and shaire:///group/<id>/event/<id>)
+        // Supports shaire://group/<id> and shaire://group/<id>/event/<id>
         final segments = uri.host == 'group'
             ? uri.pathSegments
             : (uri.pathSegments.length > 1 ? uri.pathSegments.sublist(1) : const <String>[]);
+        if (segments.length == 1) {
+          final gid = int.tryParse(segments[0]);
+          if (gid != null && gid > 0) {
+            return WidgetLaunchAction(
+              type: WidgetActionType.groupDetails,
+              groupId: gid,
+            );
+          }
+        }
         if (segments.length >= 3 && segments[1] == 'event') {
           final gid = int.tryParse(segments[0]);
           final eid = int.tryParse(segments[2]);
