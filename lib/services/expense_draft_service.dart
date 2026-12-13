@@ -26,6 +26,7 @@ class ExpenseDraft {
   final bool isMultiplePayers;
   final Map<String, double> payerAmounts;
   final bool isPersonal;
+  final bool splitExtrasProportionally;
   final DateTime lastUpdated;
 
   ExpenseDraft({
@@ -51,6 +52,7 @@ class ExpenseDraft {
     this.isMultiplePayers = false,
     this.payerAmounts = const {},
     this.isPersonal = false,
+    this.splitExtrasProportionally = true,
     DateTime? lastUpdated,
   })  : date = date ?? DateTime.now(),
         lastUpdated = lastUpdated ?? DateTime.now();
@@ -92,6 +94,7 @@ class ExpenseDraft {
         'isMultiplePayers': isMultiplePayers,
         'payerAmounts': payerAmounts,
         'isPersonal': isPersonal,
+        'splitExtrasProportionally': splitExtrasProportionally,
         'lastUpdated': lastUpdated.toIso8601String(),
       };
 
@@ -143,6 +146,8 @@ class ExpenseDraft {
           ) ??
           {},
       isPersonal: json['isPersonal'] as bool? ?? false,
+      splitExtrasProportionally:
+          json['splitExtrasProportionally'] as bool? ?? true,
       lastUpdated: json['lastUpdated'] != null
           ? DateTime.tryParse(json['lastUpdated'] as String) ?? DateTime.now()
           : DateTime.now(),

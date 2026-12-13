@@ -456,4 +456,65 @@ void main() {
     );
     expect(nets, isEmpty);
   });
+
+  testWidgets('ReceiptScannerSection proportional extras toggle and HomeQuickAccessRow personal button work',
+      (WidgetTester tester) async {
+    bool proportional = true;
+    bool personalTapped = false;
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => CurrencyProvider(),
+        child: MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) => Scaffold(
+              body: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    HomeQuickAccessRow(
+                      friendBalanceCurrency: (_) => 'INR',
+                      onTapPersonal: () => personalTapped = true,
+                    ),
+                    ReceiptScannerSection(
+                      billEntries: [
+                        BillEntry(
+                          description: 'Pasta',
+                          amount: 300,
+                          assignedTo: const ['You'],
+                        ),
+                        BillEntry(
+                          description: 'GST',
+                          amount: 40,
+                          assignedTo: const ['You', 'Bob'],
+                          type: BillEntryType.tax,
+                        ),
+                      ],
+                      proportionalExtras: proportional,
+                      onProportionalExtrasChanged: (val) =>
+                          setState(() => proportional = val),
+                      onBatchAssign: () {},
+                      onEditItem: (_, __) {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Personal'), findsOneWidget);
+    expect(find.text('Tax & discount split'), findsOneWidget);
+    expect(find.text('By order %'), findsOneWidget);
+    expect(find.text('· by order %'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('qa_personal_btn')));
+    await tester.tap(find.text('Equal'));
+    await tester.pump();
+
+    expect(personalTapped, isTrue);
+    expect(proportional, isFalse);
+    expect(find.text('· by order %'), findsNothing);
+  });
 }

@@ -162,6 +162,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   Map<String, double> _payerAmounts = {};
   bool _isDiscardedOrSaved = false;
   bool _isPersonal = false;
+  bool _splitExtrasProportionally = true;
 
   /// Currency of this expense (defaults to the user's currency; an edited
   /// expense keeps its own).
@@ -248,6 +249,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       isMultiplePayers: _isMultiplePayers,
       payerAmounts: _payerAmounts,
       isPersonal: _isPersonal,
+      splitExtrasProportionally: _splitExtrasProportionally,
     );
     await ExpenseDraftService.saveDraft(draft);
   }
@@ -299,6 +301,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       _isMultiplePayers = draft.isMultiplePayers;
       _payerAmounts = Map<String, double>.from(draft.payerAmounts);
       _isPersonal = draft.isPersonal;
+      _splitExtrasProportionally = draft.splitExtrasProportionally;
 
       if (draft.splitType == 'exact' || draft.splitType == 'manual') {
         _splitType = SplitType.manual;
@@ -1703,6 +1706,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                       billEntries: _billEntries,
                       inlineRowKey: _inlineRowKey,
                       availableAssignees: _assigneeNames,
+                      proportionalExtras: _splitExtrasProportionally,
+                      onProportionalExtrasChanged: (val) {
+                        setState(() {
+                          _splitExtrasProportionally = val;
+                          _updateAmountsBasedOnItemAssignments();
+                        });
+                        _scheduleAutoSave();
+                      },
                       onBatchAssign: _billEntries.isNotEmpty
                           ? _showBatchAssignmentOptions
                           : null,
@@ -2360,6 +2371,34 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
             ),
             const SizedBox(height: 16),
 
+            // Assign taxes & discounts to everyone (split proportionally by item %)
+            if (_billEntries.any((e) => e.type != BillEntryType.item))
+              ListTile(
+                leading: const Icon(Icons.percent_rounded),
+                title: const Text('Assign taxes & discounts to everyone'),
+                subtitle: Text(_splitExtrasProportionally
+                    ? 'Each person gets tax/discount matching their item %'
+                    : 'Split taxes & discounts equally'),
+                onTap: () {
+                  final allNames = _assigneeNames;
+                  setState(() {
+                    for (int i = 0; i < _billEntries.length; i++) {
+                      if (_billEntries[i].type != BillEntryType.item) {
+                        _billEntries[i] = BillEntry(
+                          description: _billEntries[i].description,
+                          amount: _billEntries[i].amount,
+                          assignedTo: List.from(allNames),
+                          type: _billEntries[i].type,
+                        );
+                      }
+                    }
+                    _updateAmountsBasedOnItemAssignments();
+                  });
+                  _scheduleAutoSave();
+                  Navigator.pop(context);
+                },
+              ),
+
             // Assign to everyone
             ListTile(
               leading: const Icon(Icons.people),
@@ -2467,81 +2506,38 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       }
     }
 
-    // Calculate amounts per person based on item assignments
-    Map<String, double> personAmounts = {};
-
-    // Initialize all people with zero amounts
-    for (final contact in _selectedContactsData) {
-      personAmounts[contact['name']] = 0;
-    }
-    personAmounts['You'] = 0; // Current user
-
-    // Calculate each person's share based on assigned items
-    for (final item in _billEntries) {
-      if (item.assignedTo.isEmpty) continue;
-
-      // Split item amount equally among assignees
-      final perPersonAmount = item.amount / item.assignedTo.length;
-
-      // Subtract for discounts, add for taxes/items
-      for (final assignee in item.assignedTo) {
-        if (item.type == BillEntryType.discount) {
-          personAmounts[assignee] =
-              (personAmounts[assignee] ?? 0) - perPersonAmount;
-        } else {
-          personAmounts[assignee] =
-              (personAmounts[assignee] ?? 0) + perPersonAmount;
-        }
-      }
-    }
-
-    // Convert to integer cents and distribute any rounding remainder so
-    // assigned items always sum cleanly to the bill total (0.00 remaining).
     final keys = <String>[
       'you',
       for (final c in _selectedContactsData) c['id'].toString(),
     ];
-    int toCents(double? v) => (v == null || v <= 0) ? 0 : (v * 100).round();
-    final Map<String, int> centsByKey = {
-      'you': toCents(personAmounts['You']),
+    final nameToKey = <String, String>{
+      'You': 'you',
       for (final c in _selectedContactsData)
-        c['id'].toString(): toCents(personAmounts[c['name']]),
+        (c['name'] ?? '').toString(): c['id'].toString(),
     };
 
-    final allAssigned = _billEntries.every((e) => e.assignedTo.isNotEmpty);
-    if (allAssigned) {
-      double rawTotal = 0.0;
-      for (final entry in _billEntries) {
-        if (entry.type == BillEntryType.discount) {
-          rawTotal -= entry.amount;
-        } else {
-          rawTotal += entry.amount;
-        }
-      }
-      final targetCents = rawTotal > 0 ? (rawTotal * 100).round() : 0;
-      final currentSum = centsByKey.values.fold<int>(0, (s, v) => s + v);
-      int diff = targetCents - currentSum;
-      final adjustable = keys.where((k) => (centsByKey[k] ?? 0) > 0).toList();
-      final targets = adjustable.isNotEmpty ? adjustable : keys;
-      int idx = 0;
-      while (diff != 0 && targets.isNotEmpty) {
-        final k = targets[idx % targets.length];
-        if (diff > 0) {
-          centsByKey[k] = (centsByKey[k] ?? 0) + 1;
-          diff--;
-        } else if ((centsByKey[k] ?? 0) > 0) {
-          centsByKey[k] = (centsByKey[k] ?? 0) - 1;
-          diff++;
-        } else {
-          break;
-        }
-        idx++;
-      }
-    }
+    final lines = [
+      for (final entry in _billEntries)
+        BillSplitLine(
+          amountCents: Money.toCents(entry.amount),
+          isTax: entry.type == BillEntryType.tax,
+          isDiscount: entry.type == BillEntryType.discount,
+          assigneeKeys: [
+            for (final name in entry.assignedTo)
+              if (nameToKey[name] != null) nameToKey[name]!,
+          ],
+        ),
+    ];
+
+    final centsByKey = SplitCalculator.allocateBillEntries(
+      participantKeys: keys,
+      entries: lines,
+      proportionalExtras: _splitExtrasProportionally,
+    );
 
     for (final k in keys) {
       _individualAmountControllers[k]?.text =
-          ((centsByKey[k] ?? 0) / 100.0).toStringAsFixed(2);
+          Money.fromCents(centsByKey[k] ?? 0).toStringAsFixed(2);
     }
 
     setState(() {});
@@ -2619,8 +2615,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
+      const snackDuration = Duration(seconds: 3);
+      final controller = messenger.showSnackBar(
         SnackBar(
+          duration: snackDuration,
           content: Text('Removed "${removed.description}"'),
           action: SnackBarAction(
             label: 'Undo',
@@ -2636,6 +2634,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           ),
         ),
       );
+      Future.delayed(snackDuration, () {
+        try {
+          controller.close();
+        } catch (_) {}
+      });
     }
   }
 
@@ -2849,6 +2852,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           _individualPercentControllers.map((k, v) => MapEntry(k, v.text)),
       payerKey: _payerId,
       multiPayerAmounts: _isMultiplePayers ? _payerAmounts : null,
+      allowSingleParticipant: _isPersonal,
     );
   }
 

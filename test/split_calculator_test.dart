@@ -116,6 +116,87 @@ void main() {
       );
       expect(r.paidCents, {'you': 0, 'a': 0, 'b': 900});
     });
+
+    test('allowSingleParticipant supports personal expenses', () {
+      final r = SplitCalculator.compute(
+        totalCents: 2450,
+        keys: const ['you'],
+        splitType: SplitType.equal,
+        allowSingleParticipant: true,
+      );
+      expect(r.shareCents, {'you': 2450});
+      expect(r.paidCents, {'you': 2450});
+    });
+  });
+
+  group('SplitCalculator.allocateBillEntries', () {
+    test('splits taxes and discounts proportionally to order percentages (75% / 25%)', () {
+      // Alice ordered 75.00 (75%) and Bob ordered 25.00 (25%).
+      // Tax is 20.00 -> Alice 15.00, Bob 5.00.
+      // Discount is 12.00 -> Alice -9.00, Bob -3.00.
+      // Net: Alice = 75 + 15 - 9 = 81.00, Bob = 25 + 5 - 3 = 27.00 (total 108.00).
+      final shares = SplitCalculator.allocateBillEntries(
+        participantKeys: const ['alice', 'bob'],
+        proportionalExtras: true,
+        entries: const [
+          BillSplitLine(amountCents: 7500, assigneeKeys: ['alice']),
+          BillSplitLine(amountCents: 2500, assigneeKeys: ['bob']),
+          BillSplitLine(
+            amountCents: 2000,
+            assigneeKeys: ['alice', 'bob'],
+            isTax: true,
+          ),
+          BillSplitLine(
+            amountCents: 1200,
+            assigneeKeys: ['alice', 'bob'],
+            isDiscount: true,
+          ),
+        ],
+      );
+      expect(shares['alice'], 8100);
+      expect(shares['bob'], 2700);
+      expect(_sum(shares), 10800);
+    });
+
+    test('splits taxes and discounts equally when proportionalExtras is false', () {
+      final shares = SplitCalculator.allocateBillEntries(
+        participantKeys: const ['alice', 'bob'],
+        proportionalExtras: false,
+        entries: const [
+          BillSplitLine(amountCents: 7500, assigneeKeys: ['alice']),
+          BillSplitLine(amountCents: 2500, assigneeKeys: ['bob']),
+          BillSplitLine(
+            amountCents: 2000,
+            assigneeKeys: ['alice', 'bob'],
+            isTax: true,
+          ),
+          BillSplitLine(
+            amountCents: 1200,
+            assigneeKeys: ['alice', 'bob'],
+            isDiscount: true,
+          ),
+        ],
+      );
+      // Equal extras: +10.00 - 6.00 = +4.00 each -> Alice 79.00, Bob 29.00.
+      expect(shares['alice'], 7900);
+      expect(shares['bob'], 2900);
+      expect(_sum(shares), 10800);
+    });
+
+    test('falls back to equal split when extras have assignees with zero item subtotal', () {
+      final shares = SplitCalculator.allocateBillEntries(
+        participantKeys: const ['alice', 'bob'],
+        proportionalExtras: true,
+        entries: const [
+          BillSplitLine(
+            amountCents: 1000,
+            assigneeKeys: ['alice', 'bob'],
+            isTax: true,
+          ),
+        ],
+      );
+      expect(shares, {'alice': 500, 'bob': 500});
+    });
   });
 
   group('CurrencyBalances', () {

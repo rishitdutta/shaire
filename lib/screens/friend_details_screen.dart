@@ -122,9 +122,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     }
   }
 
-  bool get _isCustomFriend =>
-      _friendProfile?['is_custom'] == true ||
-      _friendProfile?['username'] == null;
+  bool get _isCustomFriend => _friendProfile?['is_custom'] == true;
   bool get _isLinked => _friendProfile?['linked_user_id'] != null;
 
   Future<void> _linkAccount() async {
@@ -142,14 +140,72 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     }
   }
 
+  Future<void> _addCounterpartyAsFriend() async {
+    final friendProvider = Provider.of<FriendProvider>(context, listen: false);
+    final fname = _friendProfile?['full_name'] ??
+        _friendProfile?['username'] ??
+        'Friend';
+    final fid = widget.friendId.toString();
+    setState(() => _loading = true);
+    try {
+      if (_isCustomFriend) {
+        final created = await friendProvider.adoptCustomFriend(
+          customFriendId: fid,
+          name: fname.toString(),
+          groupId: _friendProfile?['source_group_id'] as int?,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Added $fname to your friends')),
+        );
+        final adoptedId = created['id']?.toString();
+        if (adoptedId != null && adoptedId.isNotEmpty && adoptedId != fid) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (_) => FriendDetailsScreen(friendId: adoptedId),
+            ),
+          );
+          return;
+        }
+      } else {
+        final connectedDirectly =
+            await friendProvider.sendFriendRequestToUser(fid);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              connectedDirectly
+                  ? 'Added $fname as a friend'
+                  : 'Friend request sent to $fname',
+            ),
+          ),
+        );
+      }
+      await _loadFriendDetails();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _loading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyError(e))),
+        );
+      }
+    }
+  }
+
   Future<void> _deleteFriend() async {
-    final fname = _friendProfile?['full_name'] ?? 'Friend';
+    final fname = _friendProfile?['full_name'] ??
+        _friendProfile?['username'] ??
+        'Friend';
+    final bool isCustomUnlinked = _isCustomFriend && !_isLinked;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete Friend'),
+        title: const Text('Remove Friend'),
         content: Text(
-          'Are you sure you want to delete $fname? All shared balances and local history for this friend will be removed.',
+          isCustomUnlinked
+              ? 'Are you sure you want to remove $fname? All shared balances and local history for this friend will be removed.'
+              : 'Are you sure you want to remove $fname from your friends list? Existing shared expense history will stay intact.',
         ),
         actions: [
           TextButton(
@@ -162,7 +218,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
               foregroundColor: Theme.of(context).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
+            child: const Text('Remove'),
           ),
         ],
       ),
@@ -173,9 +229,15 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
       try {
         final friendProvider =
             Provider.of<FriendProvider>(context, listen: false);
-        final fid = widget.friendId.toString();
-        await friendProvider.deleteCustomFriend(fid);
-        await CustomFriendBalanceService.clearFriendData(fid);
+        final targetId =
+            (_friendProfile?['linked_user_id'] ?? widget.friendId).toString();
+        await friendProvider.deleteFriend(
+          targetId,
+          isCustom: isCustomUnlinked,
+        );
+        if (!mounted) return;
+        await Provider.of<ExpenseProvider>(context, listen: false)
+            .fetchUserOverallBalances(force: true);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('$fname removed')),
@@ -187,7 +249,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
           setState(() => _loading = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Failed to delete friend: ${friendlyError(e)}'),
+              content: Text('Failed to remove friend: ${friendlyError(e)}'),
               backgroundColor: AppSemanticColors.negativeFill,
             ),
           );
@@ -934,6 +996,14 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
       );
     }
 
+    final friendProvider = context.watch<FriendProvider>();
+    final rawFid = widget.friendId.toString();
+    final isInMyFriends = friendProvider.isMyFriend(rawFid);
+    final isPendingSent = !isInMyFriends &&
+        friendProvider.pendingSent.any(
+          (r) => r['receiver_profile']?['id']?.toString() == rawFid,
+        );
+
     final friendName =
         _friendProfile?['full_name'] ?? _friendProfile?['username'] ?? 'Friend';
 
@@ -986,17 +1056,29 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
             tooltip: 'Full Expense / Receipt Scan',
             onPressed: _navigateToAddExpense,
           ),
-          if (_isCustomFriend && !_isLinked)
+          if (_isCustomFriend && !_isLinked && isInMyFriends)
             IconButton(
               icon: const Icon(Icons.link),
               tooltip: 'Link Account',
               onPressed: _linkAccount,
             ),
-          if (_isCustomFriend)
+          if (_friendProfile != null && isInMyFriends)
             IconButton(
-              icon: const Icon(Icons.delete_outline),
-              tooltip: 'Delete Friend',
+              icon: const Icon(Icons.person_remove_outlined),
+              tooltip: 'Remove Friend',
               onPressed: _deleteFriend,
+            )
+          else if (_friendProfile != null && isPendingSent)
+            const IconButton(
+              icon: Icon(Icons.schedule),
+              tooltip: 'Friend request pending',
+              onPressed: null,
+            )
+          else if (_friendProfile != null)
+            IconButton(
+              icon: const Icon(Icons.person_add_outlined),
+              tooltip: 'Add Friend',
+              onPressed: _addCounterpartyAsFriend,
             ),
         ],
         bottom: TabBar(

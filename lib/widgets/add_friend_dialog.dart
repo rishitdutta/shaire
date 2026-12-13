@@ -74,11 +74,17 @@ class _AddFriendDialogState extends State<AddFriendDialog> {
           );
         }
       } else {
-        await friendProvider.sendFriendRequest(input);
+        final connectedDirectly = await friendProvider.sendFriendRequest(input);
         if (mounted) {
           Navigator.pop(context, null);
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Friend request sent!')),
+            SnackBar(
+              content: Text(
+                connectedDirectly
+                    ? 'Added as friend!'
+                    : 'Friend request sent!',
+              ),
+            ),
           );
         }
       }

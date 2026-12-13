@@ -8,6 +8,7 @@ import '../providers/event_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart'; // <-- Import
 import '../providers/group_provider.dart'; // <-- Import
+import '../providers/user_provider.dart';
 import '../widgets/friend_selection_widget.dart';
 import '../widgets/loading_spinner.dart';
 import '../widgets/add_friend_dialog.dart';
@@ -15,6 +16,7 @@ import '../widgets/friend_quick_action_modal.dart';
 import '../widgets/group_event_tree_section.dart';
 import '../theme/theme.dart';
 import 'event_details_screen.dart';
+import 'expenses_screen.dart';
 import 'friend_details_screen.dart';
 import 'group_details_screen.dart';
 import '../services/friendly_error.dart';
@@ -212,11 +214,135 @@ class _GroupsScreenState extends State<GroupsScreen>
     );
   }
 
+  Future<void> _confirmRemoveSelectedFriends(
+      FriendProvider friendProvider) async {
+    final targets =
+        List<Map<String, dynamic>>.from(friendProvider.selectedRemovableFriends);
+    if (targets.isEmpty) return;
+
+    final int count = targets.length;
+    final bool hasCustom = targets.any((f) => f['is_custom'] == true);
+    final String singleName = count == 1
+        ? (targets.first['full_name'] ??
+                targets.first['username'] ??
+                'this friend')
+            .toString()
+        : '';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(count == 1 ? 'Remove Friend' : 'Remove $count Friends'),
+        content: Text(
+          count == 1
+              ? (hasCustom
+                  ? 'Are you sure you want to remove $singleName? Local balances and custom friend data for $singleName will be cleared.'
+                  : 'Are you sure you want to remove $singleName from your friends list? Existing shared expense history will stay intact.')
+              : 'Are you sure you want to remove $count selected friends from your list?${hasCustom ? ' Local balances for any custom friends will also be cleared.' : ''}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Remove',
+              style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      final removed = await friendProvider.deleteSelectedFriends(targets);
+      if (!mounted) return;
+      await Provider.of<ExpenseProvider>(context, listen: false)
+          .fetchUserOverallBalances(force: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Removed $removed ${removed == 1 ? 'friend' : 'friends'}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(friendlyError(e))),
+      );
+    }
+  }
+
+  Future<void> _addNonFriend(
+      FriendProvider friendProvider, Map<String, dynamic> item) async {
+    final id = item['id'].toString();
+    final name = (item['full_name'] ?? item['username'] ?? 'Friend').toString();
+    final isCustom = item['is_custom'] == true;
+    try {
+      if (isCustom) {
+        await friendProvider.adoptCustomFriend(
+          customFriendId: id,
+          name: name,
+          groupId: item['source_group_id'] as int?,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Added $name to your friends')),
+        );
+      } else {
+        final connectedDirectly =
+            await friendProvider.sendFriendRequestToUser(id);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              connectedDirectly
+                  ? 'Added $name as a friend'
+                  : 'Friend request sent to $name',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(friendlyError(e))),
+      );
+    }
+  }
+
   // --- Modified Friends Tab ---
   Widget _buildFriendsTabContent(FriendProvider friendProvider) {
     final currencyProvider = Provider.of<CurrencyProvider>(context);
+    final userProvider = Provider.of<UserProvider>(context);
+    final expenseProvider = Provider.of<ExpenseProvider>(context);
     final Color primaryColor = Theme.of(context).colorScheme.primary;
     final Color onPrimaryColor = Theme.of(context).colorScheme.onPrimary;
+
+    final userData = userProvider.userData;
+    final rawFullName = userData?['full_name']?.toString().trim() ?? '';
+    final rawUsername = userData?['username']?.toString().trim() ?? '';
+    final String selfDisplayName = rawFullName.isNotEmpty
+        ? rawFullName
+        : (rawUsername.isNotEmpty ? rawUsername : 'You');
+    final String selfSeed = (friendProvider.currentUserId?.isNotEmpty == true)
+        ? friendProvider.currentUserId!
+        : FriendProvider.selfSelectionId;
+    final double personalMonth = expenseProvider.personalSpendThisMonth();
+
+    final queryLower = _searchQuery.trim().toLowerCase();
+    final bool showSelf = queryLower.isEmpty ||
+        selfDisplayName.toLowerCase().contains(queryLower) ||
+        'you'.contains(queryLower) ||
+        'personal'.contains(queryLower) ||
+        (rawUsername.isNotEmpty &&
+            rawUsername.toLowerCase().contains(queryLower));
 
     final List<Map<String, dynamic>> pendingRequests =
         friendProvider.pendingReceived;
@@ -224,23 +350,38 @@ class _GroupsScreenState extends State<GroupsScreen>
     final List<Map<String, dynamic>> filteredFriends = friendProvider.friends
         .where((friend) => (friend['full_name'] ?? friend['username'] ?? '')
             .toLowerCase()
-            .contains(_searchQuery.toLowerCase()))
+            .contains(queryLower))
+        .toList();
+    final List<Map<String, dynamic>> filteredNonFriends = friendProvider
+        .nonFriendBalances
+        .where((nf) => (nf['full_name'] ?? nf['username'] ?? '')
+            .toLowerCase()
+            .contains(queryLower))
         .toList();
 
     final bool hasPending =
         pendingRequests.isNotEmpty || pendingSent.isNotEmpty;
+    final bool showFriendsHeader =
+        showSelf || filteredFriends.isNotEmpty || filteredNonFriends.isNotEmpty;
     final List<Map<String, dynamic>> displayItems = [
       if (hasPending) {'_type': 'header', 'title': 'Pending Invites'},
       ...pendingRequests.map((req) => {...req, '_type': 'pending'}),
       ...pendingSent.map((req) => {...req, '_type': 'pending_sent'}),
-      if (filteredFriends.isNotEmpty)
-        {'_type': 'header', 'title': 'Friends'},
+      if (showFriendsHeader) {'_type': 'header', 'title': 'Friends'},
+      if (showSelf) {'_type': 'self'},
       ...filteredFriends.map((friend) => {...friend, '_type': 'friend'}),
+      ...filteredNonFriends.map((nf) => {...nf, '_type': 'friend'}),
+      if (friendProvider.friends.isEmpty &&
+          filteredNonFriends.isEmpty &&
+          queryLower.isEmpty &&
+          !friendProvider.isLoading)
+        {'_type': 'empty_friends_hint'},
     ];
 
     final itemCount = displayItems.length;
     final selectingFriends = friendProvider.selectingFriendsForExpense;
     final selectedIds = friendProvider.selectedFriendIdsForExpense;
+    final removableSelected = friendProvider.selectedRemovableFriends;
 
     return Stack(
       children: [
@@ -290,8 +431,28 @@ class _GroupsScreenState extends State<GroupsScreen>
                                       ),
                                 ),
                               ),
-                              if (title == 'Friends' &&
-                                  filteredFriends.isNotEmpty)
+                              if (title == 'Friends' && showFriendsHeader) ...[
+                                if (selectingFriends &&
+                                    removableSelected.isNotEmpty)
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      foregroundColor:
+                                          AppSemanticColors.negative(context),
+                                    ),
+                                    onPressed: () =>
+                                        _confirmRemoveSelectedFriends(
+                                            friendProvider),
+                                    icon: const Icon(
+                                      Icons.person_remove_outlined,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      'Remove (${removableSelected.length})',
+                                    ),
+                                  ),
                                 TextButton.icon(
                                   style: TextButton.styleFrom(
                                     visualDensity: VisualDensity.compact,
@@ -313,6 +474,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                                         : 'Select',
                                   ),
                                 ),
+                              ],
                             ],
                           ),
                         );
@@ -470,10 +632,153 @@ class _GroupsScreenState extends State<GroupsScreen>
                             ),
                           ),
                         );
+                      } else if (itemType == 'self') {
+                        final avatar =
+                            AppPalette.avatarColors(context, selfSeed);
+                        final trimmed = selfDisplayName.trim();
+                        final bool isSelfSelected =
+                            friendProvider.isSelfSelectedForExpense;
+                        return Card(
+                          margin: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 4),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            leading: CircleAvatar(
+                              backgroundColor: avatar.background,
+                              child: Text(
+                                trimmed.isNotEmpty
+                                    ? trimmed[0].toUpperCase()
+                                    : 'Y',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: avatar.foreground,
+                                ),
+                              ),
+                            ),
+                            title: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    selfDisplayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .primaryContainer,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    'You',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimaryContainer,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            subtitle: Text(
+                              personalMonth > 0
+                                  ? 'Personal · ${currencyProvider.format(personalMonth)} this month'
+                                  : 'Personal expenses · Hold to quick add',
+                              style: TextStyle(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                            ),
+                            trailing: selectingFriends
+                                ? Checkbox(
+                                    value: isSelfSelected,
+                                    onChanged: (_) =>
+                                        _toggleFriendForQuickExpense(
+                                      friendProvider,
+                                      FriendProvider.selfSelectionId,
+                                    ),
+                                  )
+                                : null,
+                            onTap: () {
+                              if (selectingFriends) {
+                                _toggleFriendForQuickExpense(
+                                  friendProvider,
+                                  FriendProvider.selfSelectionId,
+                                );
+                                return;
+                              }
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => const ExpensesScreen(
+                                    showAppBar: true,
+                                    initialPersonalFilter: true,
+                                  ),
+                                ),
+                              );
+                            },
+                            onLongPress: () {
+                              if (selectingFriends) {
+                                _toggleFriendForQuickExpense(
+                                  friendProvider,
+                                  FriendProvider.selfSelectionId,
+                                );
+                                return;
+                              }
+                              HapticFeedback.lightImpact();
+                              FriendQuickActionModal.showPersonal(
+                                context,
+                                onExpenseAdded: () {
+                                  if (mounted) {
+                                    final exp = Provider.of<ExpenseProvider>(
+                                        context,
+                                        listen: false);
+                                    exp.fetchUserOverallBalances(force: true);
+                                    exp.fetchExpenses(force: true);
+                                  }
+                                },
+                              );
+                            },
+                          ),
+                        );
+                      } else if (itemType == 'empty_friends_hint') {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+                          child: Text(
+                            'No other friends yet. Tap the + button below to add a friend and split shared expenses.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        );
                       } else if (itemType == 'friend') {
                         final friendId = item['id'].toString();
                         final isCustom = item['is_custom'] == true;
                         final isLinked = item['linked_user_id'] != null;
+                        final isNonFriend = item['is_non_friend'] == true;
+                        final isPendingSent = isNonFriend &&
+                            friendProvider.pendingSent.any((r) =>
+                                r['receiver_profile']?['id']?.toString() ==
+                                friendId);
                         final balance =
                             friendProvider.friendBalances[friendId] ??
                                 {'youOwe': 0.0, 'youAreOwed': 0.0};
@@ -530,6 +835,29 @@ class _GroupsScreenState extends State<GroupsScreen>
                                 Expanded(
                                   child: Text(displayName),
                                 ),
+                                if (isNonFriend) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .secondaryContainer,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      'Not a friend',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSecondaryContainer,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
                                 if (isCustom && !isLinked)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
@@ -580,7 +908,35 @@ class _GroupsScreenState extends State<GroupsScreen>
                                         _toggleFriendForQuickExpense(
                                             friendProvider, friendId),
                                   )
-                                : null,
+                                : isNonFriend
+                                    ? (isPendingSent
+                                        ? Chip(
+                                            label: const Text('Requested',
+                                                style: TextStyle(fontSize: 11)),
+                                            visualDensity: VisualDensity.compact,
+                                            backgroundColor: Theme.of(context)
+                                                .colorScheme
+                                                .surfaceContainerHighest,
+                                          )
+                                        : FilledButton.tonalIcon(
+                                            style: FilledButton.styleFrom(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 4),
+                                            ),
+                                            onPressed: () => _addNonFriend(
+                                                friendProvider, item),
+                                            icon: const Icon(
+                                              Icons.person_add_outlined,
+                                              size: 16,
+                                            ),
+                                            label: const Text('Add',
+                                                style: TextStyle(fontSize: 12)),
+                                          ))
+                                    : null,
                             onTap: () {
                               if (selectingFriends) {
                                 _toggleFriendForQuickExpense(

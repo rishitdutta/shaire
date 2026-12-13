@@ -545,24 +545,29 @@ class _MainScreenState extends State<MainScreen> {
     // own RouteAware didPopNext hooks — no duplicate fetch needed here.
     final friendProvider = Provider.of<FriendProvider>(context, listen: false);
     List<Map<String, dynamic>>? preselectedFriends;
-    if (_selectedIndex == 1 &&
-        friendProvider.selectingFriendsForExpense &&
-        friendProvider.selectedFriendsForExpense.isNotEmpty) {
-      preselectedFriends = List<Map<String, dynamic>>.from(
-          friendProvider.selectedFriendsForExpense);
-      for (final f in preselectedFriends) {
-        final tid = (f['linked_user_id'] ?? f['id'] ?? '').toString();
-        if (tid.isNotEmpty) {
-          unawaited(QuickAccessService.instance.recordFriendAccess(tid));
+    bool initialPersonalMode = false;
+    if (_selectedIndex == 1 && friendProvider.selectingFriendsForExpense) {
+      if (friendProvider.selectedFriendsForExpense.isNotEmpty) {
+        preselectedFriends = List<Map<String, dynamic>>.from(
+            friendProvider.selectedFriendsForExpense);
+        for (final f in preselectedFriends) {
+          final tid = (f['linked_user_id'] ?? f['id'] ?? '').toString();
+          if (tid.isNotEmpty) {
+            unawaited(QuickAccessService.instance.recordFriendAccess(tid));
+          }
         }
+        friendProvider.clearSelectedFriendsForExpense();
+      } else if (friendProvider.isSelfSelectedForExpense) {
+        initialPersonalMode = true;
+        friendProvider.clearSelectedFriendsForExpense();
       }
-      friendProvider.clearSelectedFriendsForExpense();
     }
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => AddExpenseScreen(
           initialSelectedFriends: preselectedFriends,
+          initialPersonalMode: initialPersonalMode,
         ),
       ),
     );
@@ -774,11 +779,13 @@ class _MainScreenState extends State<MainScreen> {
           ? null
           : AppBar(
               backgroundColor: Colors.transparent,
-              leading: Padding(
-                padding: const EdgeInsets.only(
-                    left: 20, top: 8, bottom: 8, right: 8),
-                child: Image.asset('assets/images/logo.png'),
-              ),
+              leading: isWide
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.only(
+                          left: 20, top: 8, bottom: 8, right: 8),
+                      child: Image.asset('assets/images/logo.png'),
+                    ),
               title: Text(
                 _screenTitles[_selectedIndex] ?? '',
                 style: Theme.of(context).textTheme.headlineMedium,

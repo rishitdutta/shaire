@@ -67,9 +67,16 @@ class _AddGroupFriendButtonState extends State<AddGroupFriendButton> {
           SnackBar(content: Text('Added ${widget.memberName} to your friends')),
         );
       } else {
-        await fp.sendFriendRequestToUser(widget.memberId);
+        final connectedDirectly =
+            await fp.sendFriendRequestToUser(widget.memberId);
         messenger?.showSnackBar(
-          SnackBar(content: Text('Friend request sent to ${widget.memberName}')),
+          SnackBar(
+            content: Text(
+              connectedDirectly
+                  ? 'Added ${widget.memberName} to your friends'
+                  : 'Friend request sent to ${widget.memberName}',
+            ),
+          ),
         );
       }
     } catch (e) {

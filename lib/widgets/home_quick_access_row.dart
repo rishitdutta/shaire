@@ -24,6 +24,7 @@ class HomeQuickAccessRow extends StatelessWidget {
   final VoidCallback? onLongPressGroup;
   final void Function(Map<String, dynamic> friend)? onTapFriend;
   final void Function(Map<String, dynamic> friend)? onLongPressFriend;
+  final VoidCallback? onTapPersonal;
 
   const HomeQuickAccessRow({
     super.key,
@@ -39,6 +40,7 @@ class HomeQuickAccessRow extends StatelessWidget {
     this.onLongPressGroup,
     this.onTapFriend,
     this.onLongPressFriend,
+    this.onTapPersonal,
   });
 
   String _initials(String name) {
@@ -62,12 +64,39 @@ class HomeQuickAccessRow extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-            child: Text(
-              'Quick Access',
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: colorScheme.onSurfaceVariant,
-              ),
+            child: Row(
+              children: [
+                Text(
+                  'Quick Access',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const Spacer(),
+                if (onTapPersonal != null)
+                  ActionChip(
+                    key: const ValueKey('qa_personal_btn'),
+                    avatar: Icon(
+                      Icons.person_outline,
+                      size: 15,
+                      color: colorScheme.onSecondaryContainer,
+                    ),
+                    label: Text(
+                      'Personal',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colorScheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    backgroundColor: colorScheme.secondaryContainer,
+                    side: BorderSide.none,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    onPressed: onTapPersonal,
+                  ),
+              ],
             ),
           ),
           SizedBox(

@@ -18,7 +18,14 @@ import 'add_expense_screen.dart';
 import 'expense_details_screen.dart';
 
 class ExpensesScreen extends StatefulWidget {
-  const ExpensesScreen({super.key});
+  final bool showAppBar;
+  final bool initialPersonalFilter;
+
+  const ExpensesScreen({
+    super.key,
+    this.showAppBar = false,
+    this.initialPersonalFilter = false,
+  });
 
   @override
   State<ExpensesScreen> createState() => _ExpensesScreenState();
@@ -47,6 +54,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
   @override
   void initState() {
     super.initState();
+    if (widget.initialPersonalFilter) {
+      _recentFilter = _RecentFilter.personal;
+    }
 
     // Load cached data and drafts first, then fetch if needed
     _loadDataAndFetch();
@@ -580,6 +590,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> with RouteAware {
     }
 
     return Scaffold(
+      appBar: widget.showAppBar
+          ? AppBar(
+              title: Text(
+                widget.initialPersonalFilter ? 'Personal Expenses' : 'Expenses',
+              ),
+            )
+          : null,
       // Only block on the very first load; subsequent refreshes update the
       // cards in place so the screen never flashes to a spinner.
       body: _isLoading && !_hasLoadedOnce

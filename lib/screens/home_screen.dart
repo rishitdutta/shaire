@@ -1048,6 +1048,14 @@ class _HomeScreenState extends State<HomeScreen>
             },
           );
         },
+        onTapPersonal: () {
+          FriendQuickActionModal.showPersonal(
+            context,
+            onExpenseAdded: () {
+              if (mounted) _fetchData(force: true);
+            },
+          );
+        },
       ),
     );
   }

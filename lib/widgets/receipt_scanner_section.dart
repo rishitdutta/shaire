@@ -43,6 +43,8 @@ class ReceiptScannerSection extends StatelessWidget {
   final bool showNoItemsWarning;
   final List<String> availableAssignees;
   final GlobalKey<InlineAddEntryRowState>? inlineRowKey;
+  final bool proportionalExtras;
+  final ValueChanged<bool>? onProportionalExtrasChanged;
 
   const ReceiptScannerSection({
     super.key,
@@ -62,6 +64,8 @@ class ReceiptScannerSection extends StatelessWidget {
     this.showNoItemsWarning = false,
     this.availableAssignees = const [],
     this.inlineRowKey,
+    this.proportionalExtras = true,
+    this.onProportionalExtrasChanged,
   });
 
   @override
@@ -203,6 +207,51 @@ class ReceiptScannerSection extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
+
+            if (billEntries.any((e) => e.type != BillEntryType.item) &&
+                onProportionalExtrasChanged != null) ...[
+              Row(
+                children: [
+                  Icon(
+                    Icons.percent_rounded,
+                    size: 16,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Tax & discount split',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment<bool>(
+                        value: true,
+                        label: Text('By order %', style: TextStyle(fontSize: 11)),
+                      ),
+                      ButtonSegment<bool>(
+                        value: false,
+                        label: Text('Equal', style: TextStyle(fontSize: 11)),
+                      ),
+                    ],
+                    selected: {proportionalExtras},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (sel) =>
+                        onProportionalExtrasChanged!(sel.first),
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+            ],
 
             // Bill items list inside an outlined container
             Container(
@@ -347,7 +396,7 @@ class ReceiptScannerSection extends StatelessWidget {
                             ),
                           ),
                         )
-                      else
+                      else ...[
                         for (final name in item.assignedTo)
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -363,6 +412,17 @@ class ReceiptScannerSection extends StatelessWidget {
                               ),
                             ),
                           ),
+                        if (item.type != BillEntryType.item &&
+                            proportionalExtras &&
+                            item.assignedTo.length > 1)
+                          Text(
+                            '· by order %',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: AppSemanticColors.positive(context),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
                     ],
                   ),
                 ),

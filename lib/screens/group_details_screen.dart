@@ -1709,12 +1709,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                                 onTap: isCurrentUser
                                       ? null
                                       : () {
+                                          final targetId = context
+                                              .read<FriendProvider>()
+                                              .resolveAdoptedFriendId(memberId);
                                           Navigator.push(
                                             context,
                                             MaterialPageRoute(
                                               builder: (_) =>
                                                   FriendDetailsScreen(
-                                                      friendId: memberId),
+                                                      friendId: targetId),
                                             ),
                                           ).then((_) => _loadAll());
                                         },
