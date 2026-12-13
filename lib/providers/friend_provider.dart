@@ -1174,6 +1174,7 @@ class FriendProvider with ChangeNotifier {
       required double friendPaid,
       required DateTime date,
       required String? creatorName,
+      String? explicitPayerName,
       required bool isSettlement,
       required String currency,
       int? groupId,
@@ -1213,6 +1214,9 @@ class FriendProvider with ChangeNotifier {
         payerName = friendDisplayName;
       } else if (youPaid > 0.01) {
         payerName = 'You';
+      } else if (explicitPayerName != null &&
+          explicitPayerName.trim().isNotEmpty) {
+        payerName = explicitPayerName.trim();
       } else {
         payerName = creatorName ?? 'Unknown';
       }
@@ -1266,6 +1270,7 @@ class FriendProvider with ChangeNotifier {
               date: DateTime.tryParse(row['date']?.toString() ?? '') ??
                   DateTime.now(),
               creatorName: row['creator_name']?.toString(),
+              explicitPayerName: row['payer_name']?.toString(),
               isSettlement: isSettlement,
               currency: (row['currency']?.toString() ?? '').isNotEmpty
                   ? row['currency'].toString()

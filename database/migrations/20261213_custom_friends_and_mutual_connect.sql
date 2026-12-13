@@ -159,6 +159,8 @@ GRANT EXECUTE ON FUNCTION public.get_counterparty_profiles(uuid[]) TO authentica
 -- friends owned by another group member and shared_source_id aliases).
 -- Keeps legacy get_shared_expenses(uuid, uuid) untouched for older clients.
 
+DROP FUNCTION IF EXISTS public.get_shared_expenses_v2(uuid);
+
 CREATE OR REPLACE FUNCTION public.get_shared_expenses_v2(
   p_target_id uuid
 )
@@ -170,6 +172,7 @@ RETURNS TABLE (
   kind text,
   date timestamptz,
   creator_name text,
+  payer_name text,
   group_id bigint,
   group_name text,
   your_share numeric,
@@ -255,6 +258,33 @@ BEGIN
          coalesce(nullif(e.kind, ''), 'expense') AS kind,
          e.date,
          coalesce(nullif(btrim(cp.full_name), ''), nullif(btrim(cp.username), ''), 'Unknown') AS creator_name,
+         (
+           SELECT CASE
+                    WHEN count(*) = 0 THEN NULL
+                    WHEN count(*) = 1 THEN min(pl.label)
+                    WHEN count(*) = 2 THEN string_agg(pl.label, ' & ' ORDER BY pl.ord)
+                    ELSE count(*)::text || ' people'
+                  END
+             FROM (
+               SELECT DISTINCT ON (label)
+                      CASE
+                        WHEN ep_p.user_id = v_uid THEN 'You'
+                        ELSE coalesce(
+                          nullif(btrim(pp.full_name), ''),
+                          nullif(btrim(pcf.name), ''),
+                          nullif(btrim(pp.username), ''),
+                          'Someone'
+                        )
+                      END AS label,
+                      CASE WHEN ep_p.user_id = v_uid THEN 0 ELSE 1 END AS ord
+                 FROM public.expense_participants ep_p
+                 LEFT JOIN public.profiles pp ON pp.id = ep_p.user_id
+                 LEFT JOIN public.custom_friends pcf
+                   ON pcf.id = coalesce(ep_p.custom_friend_id, ep_p.user_id)
+                WHERE ep_p.expense_id = e.id
+                  AND coalesce(ep_p.paid_amount, 0) > 0.01
+             ) pl
+         ) AS payer_name,
          e.group_id,
          g.name AS group_name,
          coalesce(ep_me.share_amount, 0) AS your_share,

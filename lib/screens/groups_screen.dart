@@ -150,7 +150,7 @@ class _GroupsScreenState extends State<GroupsScreen>
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16.0),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
             child: TextField(
               controller: _searchController,
               textInputAction: TextInputAction.search,
@@ -423,7 +423,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                       if (itemType == 'header') {
                         final title = item['title'] as String;
                         return Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 14, 16, 6),
+                          padding: EdgeInsets.fromLTRB(
+                              20, index == 0 ? 4 : 14, 16, 4),
                           child: Row(
                             children: [
                               Expanded(
@@ -446,6 +447,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                                   TextButton.icon(
                                     style: TextButton.styleFrom(
                                       visualDensity: VisualDensity.compact,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 8, vertical: 4),
                                       foregroundColor:
@@ -465,6 +468,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                                 TextButton.icon(
                                   style: TextButton.styleFrom(
                                     visualDensity: VisualDensity.compact,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 10, vertical: 4),
                                   ),
@@ -1167,7 +1172,7 @@ class _GroupsScreenState extends State<GroupsScreen>
             backgroundColor: primaryColor,
             foregroundColor: onPrimaryColor,
             onPressed: () => _showGroupActionSheet(groupProvider),
-            child: const Icon(Icons.add),
+            child: const Icon(Icons.group_add),
           ),
         ),
       ],

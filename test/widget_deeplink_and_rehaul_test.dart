@@ -504,7 +504,7 @@ void main() {
       ),
     );
 
-    expect(find.text('Personal'), findsOneWidget);
+    expect(find.text('+ Personal'), findsOneWidget);
     expect(find.text('Tax & discount split'), findsOneWidget);
     expect(find.text('By order %'), findsOneWidget);
     expect(find.text('· by order %'), findsOneWidget);

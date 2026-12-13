@@ -14,6 +14,8 @@ import 'expense_details_screen.dart';
 
 enum ActivityScopeFilter { all, friends, groups }
 
+enum ActivityTypeFilter { all, expenses, settlements }
+
 enum ActivityDateFilter { all, today, last7Days, last30Days, custom }
 
 class AllActivityScreen extends StatefulWidget {
@@ -27,6 +29,7 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   ActivityScopeFilter _scopeFilter = ActivityScopeFilter.all;
+  ActivityTypeFilter _typeFilter = ActivityTypeFilter.all;
   ActivityDateFilter _dateFilter = ActivityDateFilter.all;
   String? _selectedFriendId;
   int? _selectedGroupId;
@@ -308,6 +311,7 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
 
   bool get _hasActiveFilters =>
       _scopeFilter != ActivityScopeFilter.all ||
+      _typeFilter != ActivityTypeFilter.all ||
       _dateFilter != ActivityDateFilter.all ||
       _selectedFriendId != null ||
       _selectedGroupId != null;
@@ -315,6 +319,7 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
   void _clearFilters() {
     setState(() {
       _scopeFilter = ActivityScopeFilter.all;
+      _typeFilter = ActivityTypeFilter.all;
       _dateFilter = ActivityDateFilter.all;
       _selectedFriendId = null;
       _selectedGroupId = null;
@@ -522,6 +527,14 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
         if (!matchesText) return false;
       }
 
+      if (_typeFilter == ActivityTypeFilter.expenses && expense.isSettlement) {
+        return false;
+      }
+      if (_typeFilter == ActivityTypeFilter.settlements &&
+          !expense.isSettlement) {
+        return false;
+      }
+
       if (_scopeFilter == ActivityScopeFilter.friends) {
         if (_selectedFriendId != null) {
           final parts = _participantsByExpense[expense.id];
@@ -689,6 +702,26 @@ class _AllActivityScreenState extends State<AllActivityScreen> {
                   label: const Text('All'),
                   selected: !_hasActiveFilters,
                   onSelected: (_) => _clearFilters(),
+                ),
+                const SizedBox(width: 8),
+                FilterChip(
+                  label: const Text('Expenses'),
+                  selected: _typeFilter == ActivityTypeFilter.expenses,
+                  onSelected: (selected) => setState(() {
+                    _typeFilter = selected
+                        ? ActivityTypeFilter.expenses
+                        : ActivityTypeFilter.all;
+                  }),
+                ),
+                const SizedBox(width: 8),
+                FilterChip(
+                  label: const Text('Settlements'),
+                  selected: _typeFilter == ActivityTypeFilter.settlements,
+                  onSelected: (selected) => setState(() {
+                    _typeFilter = selected
+                        ? ActivityTypeFilter.settlements
+                        : ActivityTypeFilter.all;
+                  }),
                 ),
                 const SizedBox(width: 8),
                 FilterChip(

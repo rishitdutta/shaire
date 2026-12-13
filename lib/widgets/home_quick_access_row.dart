@@ -75,26 +75,32 @@ class HomeQuickAccessRow extends StatelessWidget {
                 ),
                 const Spacer(),
                 if (onTapPersonal != null)
-                  ActionChip(
-                    key: const ValueKey('qa_personal_btn'),
-                    avatar: Icon(
-                      Icons.person_outline,
-                      size: 15,
-                      color: colorScheme.onSecondaryContainer,
+                  Card(
+                    margin: EdgeInsets.zero,
+                    elevation: 1,
+                    surfaceTintColor: Colors.transparent,
+                    color: colorScheme.surface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    label: Text(
-                      'Personal',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onSecondaryContainer,
-                        fontWeight: FontWeight.w600,
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: const ValueKey('qa_personal_btn'),
+                      onTap: onTapPersonal,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        child: Text(
+                          '+ Personal',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: theme.textButtonTheme.style?.foregroundColor
+                                    ?.resolve(const {}) ??
+                                AppSemanticColors.positive(context),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                     ),
-                    backgroundColor: colorScheme.secondaryContainer,
-                    side: BorderSide.none,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    onPressed: onTapPersonal,
                   ),
               ],
             ),
