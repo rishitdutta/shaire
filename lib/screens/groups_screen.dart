@@ -1072,7 +1072,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                     },
                     child: ListView.builder(
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.only(bottom: 150),
+                      padding: const EdgeInsets.fromLTRB(0, 10, 0, 150),
                     itemCount: itemCount,
                     itemBuilder: (context, index) {
                       final group = filteredGroups[index];
@@ -1172,7 +1172,7 @@ class _GroupsScreenState extends State<GroupsScreen>
             backgroundColor: primaryColor,
             foregroundColor: onPrimaryColor,
             onPressed: () => _showGroupActionSheet(groupProvider),
-            child: const Icon(Icons.group_add),
+            child: const Icon(Icons.group),
           ),
         ),
       ],

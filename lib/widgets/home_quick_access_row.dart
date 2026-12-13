@@ -96,7 +96,7 @@ class HomeQuickAccessRow extends StatelessWidget {
                             color: theme.textButtonTheme.style?.foregroundColor
                                     ?.resolve(const {}) ??
                                 AppSemanticColors.positive(context),
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),

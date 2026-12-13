@@ -1575,27 +1575,45 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
                       : const SizedBox.shrink(),
                   child: Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: _addMembersDialog,
-                          icon: const Icon(Icons.person_add_outlined, size: 18),
-                          label: const Text('Add members'),
+                      const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: SizedBox(
+                    height: 44,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: _addMembersDialog,
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                              fixedSize: const Size.fromHeight(44),
+                              visualDensity: VisualDensity.standard,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: const Icon(Icons.person_add_outlined, size: 18),
+                            label: const Text('Add members'),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filledTonal(
-                        onPressed: _copyInvite,
-                        tooltip: 'Copy invite code',
-                        style: IconButton.styleFrom(
-                          backgroundColor: colorScheme.secondaryContainer,
-                          foregroundColor: colorScheme.onSecondaryContainer,
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: IconButton.filledTonal(
+                            onPressed: _copyInvite,
+                            tooltip: 'Copy invite code',
+                            style: IconButton.styleFrom(
+                              minimumSize: const Size(44, 44),
+                              fixedSize: const Size(44, 44),
+                              visualDensity: VisualDensity.standard,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              backgroundColor: colorScheme.secondaryContainer,
+                              foregroundColor: colorScheme.onSecondaryContainer,
+                            ),
+                            icon: const Icon(Icons.copy, size: 18),
+                          ),
                         ),
-                        icon: const Icon(Icons.copy, size: 18),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ))
               : Card(

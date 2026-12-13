@@ -583,6 +583,41 @@ class GroupProvider with ChangeNotifier {
         expenseParticipants.putIfAbsent(expId, () => []).add(row);
       }
 
+      // Rewrite settlement descriptions from the current viewer's perspective
+      // using actual participant payer/recipient names (fixes legacy "you" /
+      // "friend" strings when viewed by another group member).
+      final memberNameById = <String, String>{
+        for (final m in members)
+          m['user_id'].toString():
+              (m['full_name'] ?? m['username'] ?? 'Member').toString(),
+      };
+      for (final a in activities) {
+        final exp = a['expense'] as Expense?;
+        if (exp == null || !exp.isSettlement) continue;
+        final parts = expenseParticipants[exp.id];
+        if (parts == null || parts.length < 2) continue;
+        String? payerId;
+        String? recipientId;
+        for (final p in parts) {
+          final pid = p['user_id']?.toString();
+          if (pid == null) continue;
+          final paid = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
+          final share = (p['share_amount'] as num?)?.toDouble() ?? 0.0;
+          if (paid > 0.01 && payerId == null) payerId = pid;
+          if (share > 0.01 && recipientId == null) recipientId = pid;
+        }
+        if (payerId == null || recipientId == null) continue;
+        final payerLabel =
+            payerId == userId ? 'You' : (memberNameById[payerId] ?? 'Member');
+        final recLabel = recipientId == userId
+            ? 'you'
+            : (memberNameById[recipientId] ?? 'Member');
+        final orig = (a['desc'] ?? '').toString();
+        final noteMatch = RegExp(r'\s*\([^)]+\)\s*$').firstMatch(orig);
+        final noteSuffix = noteMatch?.group(0) ?? '';
+        a['desc'] = 'Settlement — $payerLabel paid $recLabel$noteSuffix';
+      }
+
       // Include locally-tracked custom-friend participations when custom_friend_id
       // rows aren't present online in expense_participants.
       if (hasCustomMembers) {

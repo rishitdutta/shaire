@@ -95,27 +95,294 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  // Extracted profile content widget (remains the same)
   Widget _buildProfileContent(Map<String, dynamic> userData) {
-    // ... (ListView with calls to _buildProfilePhoto, _buildProfileInfo, _buildPaymentInfo) ...
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final String fullName =
+        (userData['full_name']?.toString().trim().isNotEmpty == true)
+            ? userData['full_name'].toString().trim()
+            : 'Shaire User';
+    final String username =
+        (userData['username']?.toString().trim().isNotEmpty == true)
+            ? userData['username'].toString().trim()
+            : '';
+    final String phone =
+        (userData['phone']?.toString().trim().isNotEmpty == true)
+            ? userData['phone'].toString().trim()
+            : 'Not set';
+    final String defaultCurrencyCode = userData['currency'] ?? 'INR';
+    final String defaultCurrencySymbol =
+        CurrencyProvider.availableCurrencies[defaultCurrencyCode] ?? '₹';
+    final String upiId =
+        (userData['upi_id']?.toString().trim().isNotEmpty == true)
+            ? userData['upi_id'].toString().trim()
+            : 'Not set';
+
     return ListView(
-      // Use ListView for natural scrolling with RefreshIndicator
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16.0),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
       children: [
-        const SizedBox(height: 16), // Add some top padding
-        _buildProfilePhoto(userData),
+        // Centered modern profile hero
+        Column(
+          children: [
+            _buildProfilePhoto(userData),
+            const SizedBox(height: 14),
+            Text(
+              fullName,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            if (username.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                '@$username',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const EditProfileScreen(),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.edit_outlined, size: 17),
+                  label: const Text('Edit Profile'),
+                ),
+                if (username.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(
+                          text: 'io.supabase.shaire://add-friend/$username',
+                        ),
+                      );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Invite link copied!')),
+                      );
+                    },
+                    icon: const Icon(Icons.share_outlined, size: 17),
+                    label: const Text('Share Invite'),
+                  ),
+              ],
+            ),
+          ],
+        ),
         const SizedBox(height: 24),
-        _buildProfileInfo(userData),
-        const SizedBox(height: 24),
-        _buildPaymentInfo(context, userData),
-        const SizedBox(height: 100), // Clear bottom navbar & FAB notch
+
+        // ACCOUNT section
+        _buildSectionLabel(
+          context,
+          'ACCOUNT',
+          onEdit: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const EditProfileScreen()),
+          ),
+        ),
+        _buildGroupedCard(
+          context,
+          children: [
+            _buildGroupedTile(
+              context,
+              icon: Icons.badge_outlined,
+              label: 'Name',
+              value: fullName,
+            ),
+            _buildGroupedTile(
+              context,
+              icon: Icons.alternate_email,
+              label: 'Username',
+              value: username.isNotEmpty ? '@$username' : 'Not set',
+            ),
+            _buildGroupedTile(
+              context,
+              icon: Icons.phone_outlined,
+              label: 'Mobile',
+              value: phone,
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+
+        // PAYMENTS section
+        _buildSectionLabel(
+          context,
+          'PAYMENTS',
+          onEdit: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const EditPaymentInfoScreen()),
+          ),
+        ),
+        _buildGroupedCard(
+          context,
+          children: [
+            _buildGroupedTile(
+              context,
+              icon: Icons.currency_exchange,
+              label: 'Default Currency',
+              value: '$defaultCurrencyCode ($defaultCurrencySymbol)',
+            ),
+            _buildGroupedTile(
+              context,
+              icon: Icons.qr_code_2_outlined,
+              label: 'UPI ID',
+              value: upiId,
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+
+        // PREFERENCES section
+        _buildSectionLabel(context, 'PREFERENCES'),
+        _buildGroupedCard(
+          context,
+          children: [
+            _buildGroupedTile(
+              context,
+              icon: Icons.widgets_outlined,
+              label: 'Home Widgets',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const WidgetSettingsScreen()),
+              ),
+            ),
+            _buildGroupedTile(
+              context,
+              icon: Icons.feedback_outlined,
+              label: 'Send Feedback',
+              onTap: () => FeedbackSheet.show(context),
+            ),
+            _buildGroupedTile(
+              context,
+              icon: Icons.tune_outlined,
+              label: 'Settings & Data',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
 
-  // --- ADD FULL IMPLEMENTATION HERE ---
-  // Extracted error widget
+  Widget _buildSectionLabel(
+    BuildContext context,
+    String title, {
+    VoidCallback? onEdit,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            title,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+            ),
+          ),
+          if (onEdit != null)
+            TextButton.icon(
+              onPressed: onEdit,
+              style: TextButton.styleFrom(
+                foregroundColor: colorScheme.primary,
+                minimumSize: Size.zero,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              icon: const Icon(Icons.edit_outlined, size: 14),
+              label: const Text('Edit'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupedCard(
+    BuildContext context, {
+    required List<Widget> children,
+  }) {
+    final dividerColor = Theme.of(context).dividerColor.withValues(alpha: 0.35);
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (int i = 0; i < children.length; i++) ...[
+            children[i],
+            if (i < children.length - 1)
+              Divider(height: 1, indent: 56, color: dividerColor),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupedTile(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    String? value,
+    VoidCallback? onTap,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return ListTile(
+      onTap: onTap,
+      leading: Icon(icon, size: 22, color: colorScheme.primary),
+      title: Text(label, style: theme.textTheme.bodyLarge),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (value != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 160),
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          if (onTap != null) ...[
+            const SizedBox(width: 4),
+            Icon(
+              Icons.chevron_right,
+              size: 20,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildErrorWidget(String errorMsg) {
     return Center(
       child: Padding(
@@ -132,7 +399,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(height: 16),
             ElevatedButton(
-              onPressed: _refreshProfile, // Use refresh function
+              onPressed: _refreshProfile,
               child: const Text('Retry'),
             ),
           ],
@@ -141,11 +408,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  // --- ADD FULL IMPLEMENTATION HERE ---
-  // Profile Photo Widget
   Widget _buildProfilePhoto(Map<String, dynamic> userData) {
     final String? avatarUrl = userData['avatar_url'];
-    // Basic placeholder logic
     final String initials =
         (userData['full_name'] ?? userData['username'] ?? '?')
             .split(' ')
@@ -158,7 +422,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final avatarColors = AppPalette.avatarColors(context, seed);
 
     return CircleAvatar(
-      radius: 60,
+      radius: 40,
       backgroundColor: avatarColors.background,
       backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty
           ? NetworkImage(avatarUrl)
@@ -166,7 +430,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       child: avatarUrl == null || avatarUrl.isEmpty
           ? Text(initials,
               style: TextStyle(
-                fontSize: 40,
+                fontSize: 28,
                 fontWeight: FontWeight.bold,
                 color: avatarColors.foreground,
               ))
@@ -176,123 +440,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   String fullNameSeed(Map<String, dynamic> userData) =>
       (userData['full_name'] ?? userData['username'] ?? 'me').toString();
-
-  // Profile Info Card (remains the same)
-  Widget _buildProfileInfo(Map<String, dynamic> userData) {
-    // ... (Card with Name, Username, Mobile Number) ...
-    final String fullName = userData['full_name'] ?? 'Not set';
-    final String username = userData['username'] ?? 'Not set';
-    final String phone = userData['phone'] ?? 'Not set';
-
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-            horizontal: 16.0, vertical: 20.0), // Adjust padding
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Profile Information',
-                style: Theme.of(context)
-                    .textTheme
-                    .titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w600)), // Bolder title
-            const SizedBox(height: 16), // Space before first item
-            _buildInfoRow('Name', fullName),
-            _buildInfoRow('Username', username),
-            _buildInfoRow('Mobile Number', phone),
-            const SizedBox(height: 16),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                icon: const Icon(Icons.edit, size: 18),
-                label: const Text('Edit Profile'),
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (context) => const EditProfileScreen()),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // Payment Info Card (remains the same)
-  Widget _buildPaymentInfo(
-      BuildContext context, Map<String, dynamic> userData) {
-    // ... (Card with Default Currency, UPI ID) ...
-    final String defaultCurrencyCode = userData['currency'] ?? 'INR';
-    final String defaultCurrencySymbol =
-        CurrencyProvider.availableCurrencies[defaultCurrencyCode] ?? '₹';
-    final String upiId = userData['upi_id'] ?? 'Not set';
-
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-            horizontal: 16.0, vertical: 20.0), // Adjust padding
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Payment Information',
-                style: Theme.of(context)
-                    .textTheme
-                    .titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w600)), // Bolder title
-            const SizedBox(height: 16), // Space before first item
-            _buildInfoRow('Default Currency',
-                '$defaultCurrencyCode ($defaultCurrencySymbol)'),
-            _buildInfoRow('UPI ID', upiId),
-            const SizedBox(height: 16),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                icon: const Icon(Icons.edit, size: 18),
-                label: const Text('Edit Payment Info'),
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (context) => const EditPaymentInfoScreen()),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // Info Row Helper (remains the same)
-  Widget _buildInfoRow(String label, String value) {
-    // ... (Row with Label and Value) ...
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Text(
-              value,
-              style: Theme.of(context).textTheme.bodyLarge,
-              textAlign: TextAlign.end,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class SettingsScreen extends StatefulWidget {

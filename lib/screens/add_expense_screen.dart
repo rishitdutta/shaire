@@ -1090,8 +1090,32 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     });
   }
 
-  void _populateContactsFromProviders(
-      FriendProvider friendProvider, GroupProvider groupProvider) {
+  List<Map<String, dynamic>> _buildEventContacts(
+      GroupProvider groupProvider, EventProvider eventProvider) {
+    final List<Map<String, dynamic>> eventContacts = [];
+    for (final g in groupProvider.groups) {
+      final gid = g['id'];
+      if (gid is! int) continue;
+      final gName = (g['name'] ?? 'Group').toString();
+      for (final ev in eventProvider.eventsForGroup(gid)) {
+        if (ev.status == 'archived') continue;
+        eventContacts.add({
+          'id': ev.id,
+          'name': ev.displayLabel,
+          'group_id': gid,
+          'group_name': gName,
+          'emoji': ev.emoji,
+          'currency': ev.currency,
+          'isEvent': true,
+          'isGroup': false,
+        });
+      }
+    }
+    return eventContacts;
+  }
+
+  void _populateContactsFromProviders(FriendProvider friendProvider,
+      GroupProvider groupProvider, EventProvider eventProvider) {
     final Map<String, Map<String, dynamic>> contactMap = {};
 
     for (final f in friendProvider.friends) {
@@ -1121,7 +1145,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
     }
 
     final allFriends = contactMap.values.toList();
-    _availableContacts = [...allFriends, ...groups];
+    final events = _buildEventContacts(groupProvider, eventProvider);
+    _availableContacts = [...allFriends, ...events, ...groups];
   }
 
   Future<void> _loadContactsData() async {
@@ -1129,13 +1154,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       final friendProvider =
           Provider.of<FriendProvider>(context, listen: false);
       final groupProvider = Provider.of<GroupProvider>(context, listen: false);
+      final eventProvider = Provider.of<EventProvider>(context, listen: false);
 
       // If providers already have cached contacts, populate immediately with no spinner!
       final bool hasCached =
           friendProvider.friends.isNotEmpty || groupProvider.groups.isNotEmpty;
       if (hasCached) {
         setState(() {
-          _populateContactsFromProviders(friendProvider, groupProvider);
+          _populateContactsFromProviders(
+              friendProvider, groupProvider, eventProvider);
         });
       } else {
         setState(() {
@@ -1148,6 +1175,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
         friendProvider.fetchFriendsAndRequests(),
         groupProvider.fetchGroups(),
       ]);
+      final groupIds = [
+        for (final g in groupProvider.groups)
+          if (g['id'] is int) g['id'] as int,
+      ];
+      if (groupIds.isNotEmpty) {
+        await eventProvider.fetchAllMyEvents(fallbackGroupIds: groupIds);
+      }
 
       final Map<String, Map<String, dynamic>> contactMap = {};
 
@@ -1202,10 +1236,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       }
 
       final allFriends = contactMap.values.toList();
+      final events = _buildEventContacts(groupProvider, eventProvider);
 
       if (!mounted) return;
       setState(() {
-        _availableContacts = [...allFriends, ...groups];
+        _availableContacts = [...allFriends, ...events, ...groups];
         _isLoading = false;
       });
 
@@ -1647,7 +1682,24 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                         _scheduleAutoSave();
                       },
                       onContactSelected: (contact) async {
-                        if (contact['isGroup'] == true) {
+                        if (contact['isEvent'] == true) {
+                          final eid = contact['id'] as int?;
+                          final gid = contact['group_id'] as int?;
+                          final gname =
+                              contact['group_name']?.toString() ?? 'Group';
+                          if (eid != null && gid != null) {
+                            setState(() {
+                              _activeGroupId = gid;
+                              _activeGroupName = gname;
+                              _activeEventId = eid;
+                              _activeEventName = contact['name']?.toString();
+                              for (final c in List.of(_selectedContactsData)) {
+                                _removeSelectedContact(c);
+                              }
+                            });
+                            await _prefillEventMembers(eid, gid);
+                          }
+                        } else if (contact['isGroup'] == true) {
                           final gid = contact['id'] as int?;
                           final gname = contact['name']?.toString() ?? 'Group';
                           if (gid != null) {
@@ -1665,7 +1717,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
                         _scheduleAutoSave();
                       },
                       onContactRemoved: (contact) {
-                        _removeSelectedContact(contact);
+                        if (contact['isEvent'] == true) {
+                          _clearActiveEvent();
+                        } else {
+                          _removeSelectedContact(contact);
+                        }
                         _scheduleAutoSave();
                       },
                       onFriendAdded: (newFriend) {

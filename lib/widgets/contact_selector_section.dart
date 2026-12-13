@@ -304,7 +304,7 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                   }
                 },
                 decoration: InputDecoration(
-                  hintText: 'Search friends or groups to add',
+                  hintText: 'Search friends, groups, or events',
                   prefixIcon: const Icon(Icons.search, size: 20),
                   isDense: true,
                   contentPadding:
@@ -337,15 +337,18 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
               ),
 
               if (_isOpen)
-                Container(
-                  margin: const EdgeInsets.only(top: 8),
-                  constraints: const BoxConstraints(maxHeight: 240),
-                  decoration: BoxDecoration(
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Material(
                     color: colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: theme.dividerColor),
-                  ),
-                  child: ListView.separated(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: theme.dividerColor),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 240),
+                      child: ListView.separated(
                     shrinkWrap: true,
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     itemCount: filteredContacts.length + 1,
@@ -381,10 +384,17 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                       }
 
                       final contact = filteredContacts[index];
-                      final isSelected = widget.selectedContacts.any((c) =>
-                          c['id'].toString() == contact['id'].toString() &&
-                          c['isGroup'] == contact['isGroup']);
+                      final isEvent = contact['isEvent'] == true;
+                      final isGroup = contact['isGroup'] == true;
+                      final isSelected = isEvent
+                          ? (widget.activeEventLabel != null &&
+                              widget.activeEventLabel ==
+                                  (contact['name'] ?? '').toString())
+                          : widget.selectedContacts.any((c) =>
+                              c['id'].toString() == contact['id'].toString() &&
+                              c['isGroup'] == contact['isGroup']);
                       final name = (contact['name'] ?? '').toString();
+                      final emoji = contact['emoji']?.toString().trim();
 
                       return ListTile(
                         dense: true,
@@ -393,24 +403,35 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                           backgroundColor: isSelected
                               ? colorScheme.primaryContainer
                               : colorScheme.surfaceContainerHighest,
-                          child: contact['isGroup'] == true
-                              ? Icon(
-                                  Icons.group,
-                                  size: 16,
-                                  color: isSelected
-                                      ? colorScheme.onPrimaryContainer
-                                      : colorScheme.onSurfaceVariant,
-                                )
-                              : Text(
-                                  _initials(name),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: isSelected
-                                        ? colorScheme.onPrimaryContainer
-                                        : colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
+                          child: isEvent
+                              ? (emoji != null && emoji.isNotEmpty
+                                  ? Text(emoji,
+                                      style: const TextStyle(fontSize: 15))
+                                  : Icon(
+                                      Icons.event,
+                                      size: 16,
+                                      color: isSelected
+                                          ? colorScheme.onPrimaryContainer
+                                          : colorScheme.onSurfaceVariant,
+                                    ))
+                              : isGroup
+                                  ? Icon(
+                                      Icons.group,
+                                      size: 16,
+                                      color: isSelected
+                                          ? colorScheme.onPrimaryContainer
+                                          : colorScheme.onSurfaceVariant,
+                                    )
+                                  : Text(
+                                      _initials(name),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: isSelected
+                                            ? colorScheme.onPrimaryContainer
+                                            : colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
                         ),
                         title: Text(
                           name,
@@ -420,11 +441,13 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                           ),
                         ),
                         subtitle: Text(
-                          contact['isGroup'] == true
-                              ? 'Group · Tap to add members'
-                              : (contact['is_custom'] == true
-                                  ? 'Name-only friend'
-                                  : 'Friend'),
+                          isEvent
+                              ? 'Event · ${contact['group_name'] ?? 'Group'}'
+                              : isGroup
+                                  ? 'Group · Tap to add members'
+                                  : (contact['is_custom'] == true
+                                      ? 'Name-only friend'
+                                      : 'Friend'),
                           style: theme.textTheme.bodySmall,
                         ),
                         trailing: Checkbox(
@@ -451,6 +474,8 @@ class _ContactSelectorSectionState extends State<ContactSelectorSection> {
                       );
                     },
                   ),
+                ),
+                ),
                 ),
               ],
             ],

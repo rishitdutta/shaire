@@ -10,6 +10,7 @@ import 'package:shaire/services/deep_link_service.dart';
 import 'package:shaire/services/expense_draft_service.dart';
 import 'package:shaire/services/quick_access_service.dart';
 import 'package:shaire/services/widget_sync_service.dart';
+import 'package:shaire/widgets/contact_selector_section.dart';
 import 'package:shaire/widgets/draft_expense_card.dart';
 import 'package:shaire/widgets/friend_quick_action_modal.dart';
 import 'package:shaire/widgets/home_quick_access_row.dart';
@@ -516,5 +517,48 @@ void main() {
     expect(personalTapped, isTrue);
     expect(proportional, isFalse);
     expect(find.text('· by order %'), findsNothing);
+  });
+
+  testWidgets('ContactSelectorSection lists events and invokes onContactSelected',
+      (WidgetTester tester) async {
+    final searchCtrl = TextEditingController();
+    Map<String, dynamic>? picked;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ContactSelectorSection(
+            searchController: searchCtrl,
+            searchQuery: '',
+            availableContacts: const [
+              {
+                'id': 42,
+                'name': 'Goa Trip',
+                'group_id': 7,
+                'group_name': 'Flatmates',
+                'emoji': '🏖',
+                'isEvent': true,
+                'isGroup': false,
+              },
+            ],
+            selectedContacts: const [],
+            onContactSelected: (c) => picked = c,
+            onContactRemoved: (_) {},
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Goa Trip'), findsOneWidget);
+    expect(find.text('Event · Flatmates'), findsOneWidget);
+
+    await tester.tap(find.text('Goa Trip'));
+    await tester.pump();
+    expect(picked?['id'], 42);
+    expect(picked?['isEvent'], isTrue);
+    searchCtrl.dispose();
   });
 }

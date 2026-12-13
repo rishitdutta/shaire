@@ -1221,9 +1221,20 @@ class FriendProvider with ChangeNotifier {
         payerName = creatorName ?? 'Unknown';
       }
 
+      String displayDesc = desc;
+      if (isSettlement) {
+        final noteMatch = RegExp(r'\s*\([^)]+\)\s*$').firstMatch(desc);
+        final noteSuffix = noteMatch?.group(0) ?? '';
+        if (youPaid > 0.01) {
+          displayDesc = 'Settlement — You paid $friendDisplayName$noteSuffix';
+        } else if (friendPaid > 0.01) {
+          displayDesc = 'Settlement — $friendDisplayName paid you$noteSuffix';
+        }
+      }
+
       expenses.add({
         'id': expId,
-        'description': desc,
+        'description': displayDesc,
         'amount': amount,
         'date': date,
         'date_iso': date.toIso8601String(),

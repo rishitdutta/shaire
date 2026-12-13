@@ -881,13 +881,15 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         //    sync across Home, Friend, and Group screens.
         final now = DateTime.now().toIso8601String();
         final client = Supabase.instance.client;
+        final actorName =
+            app_notif.NotificationService.currentUserDisplayName(client);
         final noteSuffix =
             (record.note != null && record.note!.trim().isNotEmpty)
                 ? ' (${record.note!.trim()})'
                 : '';
         final desc = record.youPaid
-            ? 'Settlement — You paid $friendName$noteSuffix'
-            : 'Settlement — $friendName paid you$noteSuffix';
+            ? 'Settlement — $actorName paid $friendName$noteSuffix'
+            : 'Settlement — $friendName paid $actorName$noteSuffix';
         // Expense + both participant rows in one transaction.
         final expId = await ExpenseWriteService.save(
           expense: {
@@ -916,8 +918,6 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
           ],
           clientId: const Uuid().v4(),
         );
-        final actorName =
-            app_notif.NotificationService.currentUserDisplayName(client);
         final recipientId = widget.friendId.toString();
         if (!isNameOnly) {
           await app_notif.NotificationService().notifyUsersBatch(
