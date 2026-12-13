@@ -774,71 +774,32 @@ class _MainScreenState extends State<MainScreen> {
 
     return Scaffold(
       extendBody: !isWide,
-      // Only show AppBar if NOT on the Groups screen
-      appBar: isGroupsScreen
+      // On wide screens the NavigationRail runs full height and the AppBar sits
+      // inside the content column so the rail reaches the very top on all tabs.
+      appBar: (isWide || isGroupsScreen)
           ? null
-          : AppBar(
-              backgroundColor: Colors.transparent,
-              leading: isWide
-                  ? null
-                  : Padding(
-                      padding: const EdgeInsets.only(
-                          left: 20, top: 8, bottom: 8, right: 8),
-                      child: Image.asset('assets/images/logo.png'),
-                    ),
-              title: Text(
-                _screenTitles[_selectedIndex] ?? '',
-                style: Theme.of(context).textTheme.headlineMedium,
-              ),
-              centerTitle: true,
-              actions: [
-                // One meaningful action per tab instead of an invisible
-                // null-icon button on the other two.
-                if (_selectedIndex == 0)
-                  IconButton(
-                    icon: Badge(
-                      isLabelVisible: _unreadNotifications > 0,
-                      label: Text(_unreadNotifications > 99
-                          ? '99+'
-                          : '$_unreadNotifications'),
-                      child: const Icon(Icons.notifications_none),
-                    ),
-                    tooltip: 'Notifications',
-                    onPressed: () async {
-                      await NotificationsSheet.show(context);
-                      if (!mounted) return;
-                      _refreshUnreadCount();
-                      // A "mark all read" may have changed what Home shows.
-                    },
-                  )
-                else if (_selectedIndex == 3)
-                  IconButton(
-                    icon: const Icon(Icons.settings_outlined),
-                    tooltip: 'Settings',
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const SettingsScreen(),
-                        ),
-                      );
-                    },
-                  ),
-              ],
-            ),
+          : _buildTopAppBar(context, isWide: false),
       body: isWide
           ? Row(
               children: [
                 _buildRail(context),
                 const VerticalDivider(width: 1, thickness: 1),
                 Expanded(
-                  // Cap content width on very large screens for readability.
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 840),
-                      child: layeredBody,
-                    ),
+                  child: Column(
+                    children: [
+                      if (!isGroupsScreen)
+                        _buildTopAppBar(context, isWide: true),
+                      Expanded(
+                        // Cap content width on very large screens for readability.
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 840),
+                            child: layeredBody,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -891,6 +852,58 @@ class _MainScreenState extends State<MainScreen> {
                 ),
               ),
             ),
+    );
+  }
+
+  PreferredSizeWidget _buildTopAppBar(
+    BuildContext context, {
+    required bool isWide,
+  }) {
+    return AppBar(
+      automaticallyImplyLeading: false,
+      backgroundColor: Colors.transparent,
+      leading: isWide
+          ? null
+          : Padding(
+              padding:
+                  const EdgeInsets.only(left: 20, top: 8, bottom: 8, right: 8),
+              child: Image.asset('assets/images/logo.png'),
+            ),
+      title: Text(
+        _screenTitles[_selectedIndex] ?? '',
+        style: Theme.of(context).textTheme.headlineMedium,
+      ),
+      centerTitle: true,
+      actions: [
+        if (_selectedIndex == 0)
+          IconButton(
+            icon: Badge(
+              isLabelVisible: _unreadNotifications > 0,
+              label: Text(
+                  _unreadNotifications > 99 ? '99+' : '$_unreadNotifications'),
+              child: const Icon(Icons.notifications_none),
+            ),
+            tooltip: 'Notifications',
+            onPressed: () async {
+              await NotificationsSheet.show(context);
+              if (!mounted) return;
+              _refreshUnreadCount();
+            },
+          )
+        else if (_selectedIndex == 3)
+          IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Settings',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const SettingsScreen(),
+                ),
+              );
+            },
+          ),
+      ],
     );
   }
 

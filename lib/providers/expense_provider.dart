@@ -31,13 +31,21 @@ class ExpenseProvider with ChangeNotifier {
   final Map<int, int> _participantCountByExpenseId = {};
   final Map<int, double> _myShareByExpenseId = {};
   final Set<int> _hasParticipantRows = {};
+  final Set<int> _hasOtherActiveParticipant = {};
 
   /// Whether [expense] is a solo personal expense (only the signed-in user
-  /// participated, not a settlement, and not inside a group).
+  /// participated or old non-group row with no participants, not a settlement).
   bool isPersonalExpense(Expense expense) {
     if (expense.isSettlement || expense.groupId != null) return false;
+    if (!_hasParticipantRows.contains(expense.id)) {
+      return true;
+    }
     final count = _participantCountByExpenseId[expense.id];
-    return count == 1 && _myShareByExpenseId.containsKey(expense.id);
+    if (count == 1 && _myShareByExpenseId.containsKey(expense.id)) {
+      return true;
+    }
+    return _myShareByExpenseId.containsKey(expense.id) &&
+        !_hasOtherActiveParticipant.contains(expense.id);
   }
 
   /// Total personal spending in the user's home currency for the current month.
@@ -188,6 +196,7 @@ class ExpenseProvider with ChangeNotifier {
       _payerLabelByExpenseId.clear();
       _myShareByExpenseId.clear();
       _hasParticipantRows.clear();
+      _hasOtherActiveParticipant.clear();
       if (_expenses.isNotEmpty) {
         try {
           final expIds = _expenses.map((e) => e.id).toList();
@@ -212,16 +221,21 @@ class ExpenseProvider with ChangeNotifier {
             if (uid != null && uid.isNotEmpty) {
               (_participantIdsByExpenseId[eid] ??= {}).add(uid);
             }
+            final shareVal = r['share_amount'] is num
+                ? (r['share_amount'] as num).toDouble()
+                : (double.tryParse('${r['share_amount']}') ?? 0.0);
             if (uid == user.id) {
-              final share = r['share_amount'];
-              _myShareByExpenseId[eid] = share is num
-                  ? share.toDouble()
-                  : (double.tryParse('$share') ?? 0.0);
+              _myShareByExpenseId[eid] = shareVal;
             }
             _hasParticipantRows.add(eid);
             final paid = r['paid_amount'] is num
                 ? (r['paid_amount'] as num).toDouble()
                 : (double.tryParse(r['paid_amount'].toString()) ?? 0.0);
+            final isOther =
+                uid != user.id || (cfId != null && cfId.isNotEmpty);
+            if (isOther && (shareVal.abs() > 0.005 || paid.abs() > 0.005)) {
+              _hasOtherActiveParticipant.add(eid);
+            }
             if (paid <= 0) continue;
             if (uid == user.id) {
               _didUserPayByExpenseId[eid] = true;
@@ -786,6 +800,7 @@ class ExpenseProvider with ChangeNotifier {
     _payerLabelByExpenseId.clear();
     _myShareByExpenseId.clear();
     _hasParticipantRows.clear();
+    _hasOtherActiveParticipant.clear();
     _groupExpenseCache.clear();
     _youGet = 0.0;
     _youOwe = 0.0;

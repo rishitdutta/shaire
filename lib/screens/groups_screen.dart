@@ -16,7 +16,7 @@ import '../widgets/friend_quick_action_modal.dart';
 import '../widgets/group_event_tree_section.dart';
 import '../theme/theme.dart';
 import 'event_details_screen.dart';
-import 'expenses_screen.dart';
+import 'personal_expenses_screen.dart';
 import 'friend_details_screen.dart';
 import 'group_details_screen.dart';
 import '../services/friendly_error.dart';
@@ -129,17 +129,21 @@ class _GroupsScreenState extends State<GroupsScreen>
         toolbarHeight: 0,
         elevation: 0,
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(kTextTabBarHeight),
-          child: TabBar(
-            controller: _tabController,
-            tabs: const [
-              Tab(text: 'FRIENDS'),
-              Tab(text: 'GROUPS'),
-            ],
-            indicatorColor: onPrimaryColor,
-            dividerColor: Colors.transparent,
-            labelColor: onPrimaryColor,
-            unselectedLabelColor: onPrimaryColor.withAlpha((0.7 * 255).round()),
+          preferredSize: const Size.fromHeight(kTextTabBarHeight + 12),
+          child: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: TabBar(
+              controller: _tabController,
+              tabs: const [
+                Tab(text: 'FRIENDS'),
+                Tab(text: 'GROUPS'),
+              ],
+              indicatorColor: onPrimaryColor,
+              dividerColor: Colors.transparent,
+              labelColor: onPrimaryColor,
+              unselectedLabelColor:
+                  onPrimaryColor.withAlpha((0.7 * 255).round()),
+            ),
           ),
         ),
       ),
@@ -315,6 +319,11 @@ class _GroupsScreenState extends State<GroupsScreen>
         SnackBar(content: Text(friendlyError(e))),
       );
     }
+  }
+
+  double _fabBottomOffset(BuildContext context) {
+    final isWide = MediaQuery.sizeOf(context).width >= 720;
+    return isWide ? 24.0 : MediaQuery.paddingOf(context).bottom + 12.0;
   }
 
   // --- Modified Friends Tab ---
@@ -695,7 +704,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                             subtitle: Text(
                               personalMonth > 0
                                   ? 'Personal · ${currencyProvider.format(personalMonth)} this month'
-                                  : 'Personal expenses · Hold to quick add',
+                                  : 'Personal expenses',
                               style: TextStyle(
                                 color: Theme.of(context)
                                     .colorScheme
@@ -723,10 +732,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                  builder: (context) => const ExpensesScreen(
-                                    showAppBar: true,
-                                    initialPersonalFilter: true,
-                                  ),
+                                  builder: (context) =>
+                                      const PersonalExpensesScreen(),
                                 ),
                               );
                             },
@@ -1007,7 +1014,7 @@ class _GroupsScreenState extends State<GroupsScreen>
         if (!selectingFriends)
           Positioned(
             right: 16,
-            bottom: 16,
+            bottom: _fabBottomOffset(context),
             child: FloatingActionButton(
             heroTag: 'addFriendFab',
             backgroundColor: primaryColor,
@@ -1153,7 +1160,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                 ),
         Positioned(
           right: 16,
-          bottom: 16,
+          bottom: _fabBottomOffset(context),
           child: FloatingActionButton(
             heroTag: 'groupActionsFab',
             tooltip: 'Create or Join Group',

@@ -1164,7 +1164,7 @@ class _HomeScreenState extends State<HomeScreen>
               SliverToBoxAdapter(child: _buildQuickAccessSection(context)),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 20, 12, 4),
+                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 0),
                   child: _selectionMode
                       ? Row(
                           children: [
@@ -1227,6 +1227,13 @@ class _HomeScreenState extends State<HomeScreen>
                                   style: Theme.of(context).textTheme.titleLarge,
                                 ),
                                 TextButton(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
+                                  ),
                                   onPressed: () {
                                     Navigator.push(
                                       context,

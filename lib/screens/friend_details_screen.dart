@@ -53,6 +53,8 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
   late TabController _tabController;
   String? _currentUserId;
   late ExpenseProvider _expenseProvider;
+  final List<DateTime> _chiragTapTimestamps = [];
+  bool _rainbowHeaderActive = false;
 
   @override
   void initState() {
@@ -972,6 +974,19 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     }
   }
 
+  void _onFriendTitleTap(String friendName) {
+    if (!friendName.toLowerCase().contains('chirag')) return;
+    final now = DateTime.now();
+    _chiragTapTimestamps
+        .removeWhere((t) => now.difference(t) > const Duration(seconds: 5));
+    _chiragTapTimestamps.add(now);
+    if (_chiragTapTimestamps.length >= 5 && !_rainbowHeaderActive) {
+      _chiragTapTimestamps.clear();
+      HapticFeedback.heavyImpact();
+      setState(() => _rainbowHeaderActive = true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1044,12 +1059,60 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
               ],
             )
           : AppBar(
-        backgroundColor: primaryColor,
-        foregroundColor: onPrimaryColor,
-        iconTheme: IconThemeData(color: onPrimaryColor),
-        titleTextStyle:
-            theme.textTheme.titleLarge?.copyWith(color: onPrimaryColor),
-        title: Text(friendName),
+        backgroundColor: _rainbowHeaderActive ? Colors.transparent : primaryColor,
+        foregroundColor: _rainbowHeaderActive ? Colors.white : onPrimaryColor,
+        iconTheme: IconThemeData(
+          color: _rainbowHeaderActive ? Colors.white : onPrimaryColor,
+        ),
+        titleTextStyle: theme.textTheme.titleLarge?.copyWith(
+          color: _rainbowHeaderActive ? Colors.white : onPrimaryColor,
+        ),
+        flexibleSpace: _rainbowHeaderActive
+            ? DecoratedBox(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0xFFE53935),
+                      Color(0xFFE53935),
+                      Color(0xFFFB8C00),
+                      Color(0xFFFB8C00),
+                      Color(0xFFFDD835),
+                      Color(0xFFFDD835),
+                      Color(0xFF43A047),
+                      Color(0xFF43A047),
+                      Color(0xFF1E88E5),
+                      Color(0xFF1E88E5),
+                      Color(0xFF8E24AA),
+                      Color(0xFF8E24AA),
+                    ],
+                    stops: [
+                      0.0,
+                      1 / 6,
+                      1 / 6,
+                      2 / 6,
+                      2 / 6,
+                      3 / 6,
+                      3 / 6,
+                      4 / 6,
+                      4 / 6,
+                      5 / 6,
+                      5 / 6,
+                      1.0,
+                    ],
+                  ),
+                ),
+                child: Container(
+                  color: Colors.black.withValues(alpha: 0.22),
+                ),
+              )
+            : null,
+        title: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _onFriendTitleTap(friendName),
+          child: Text(friendName),
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.receipt_long_outlined),
@@ -1083,10 +1146,13 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         ],
         bottom: TabBar(
           controller: _tabController,
-          indicatorColor: onPrimaryColor,
-          dividerColor: onPrimaryColor,
-          labelColor: onPrimaryColor,
-          unselectedLabelColor: onPrimaryColor.withAlpha((0.7 * 255).round()),
+          indicatorColor:
+              _rainbowHeaderActive ? Colors.white : onPrimaryColor,
+          dividerColor: _rainbowHeaderActive ? Colors.white : onPrimaryColor,
+          labelColor: _rainbowHeaderActive ? Colors.white : onPrimaryColor,
+          unselectedLabelColor:
+              (_rainbowHeaderActive ? Colors.white : onPrimaryColor)
+                  .withAlpha((0.7 * 255).round()),
           tabs: const [
             Tab(text: 'EXPENSES'),
             Tab(text: 'SUMMARY'),

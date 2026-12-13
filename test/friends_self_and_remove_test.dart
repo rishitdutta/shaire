@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shaire/database/expense.dart';
 import 'package:shaire/database/group_event.dart';
 import 'package:shaire/providers/currency_provider.dart';
 import 'package:shaire/providers/event_provider.dart';
@@ -216,8 +217,20 @@ class _FakeUserProvider extends ChangeNotifier implements UserProvider {
 }
 
 class _FakeExpenseProvider extends ChangeNotifier implements ExpenseProvider {
-  _FakeExpenseProvider({this.monthPersonal = 0});
+  _FakeExpenseProvider({
+    this.monthPersonal = 0,
+    this.items = const [],
+    this.personalIds = const {},
+  });
   final double monthPersonal;
+  final List<Expense> items;
+  final Set<int> personalIds;
+
+  @override
+  List<Expense> get expenses => items;
+
+  @override
+  bool isPersonalExpense(Expense expense) => personalIds.contains(expense.id);
 
   @override
   double personalSpendThisMonth({DateTime? now}) => monthPersonal;
@@ -493,6 +506,136 @@ void main() {
       await tester.pumpAndSettle();
       expect(friendProvider.adoptedCustomIds, ['cf-anuj']);
       expect(find.text('Not a friend'), findsNothing);
+    });
+  });
+
+  group('PersonalExpensesScreen & GroupsScreen mobile FABs', () {
+    testWidgets('omits Hold to quick add, opens personal-only detail screen on tap, and clears mobile navbar',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final now = DateTime.now();
+      final soloExp = Expense(
+        id: 1,
+        description: 'Solo Coffee',
+        totalAmount: 120,
+        currency: 'INR',
+        date: now,
+        createdBy: 'user-me',
+        splitType: 'equal',
+        kind: 'expense',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final sharedExp = Expense(
+        id: 2,
+        description: 'Shared Dinner',
+        totalAmount: 500,
+        currency: 'INR',
+        date: now,
+        createdBy: 'user-me',
+        splitType: 'equal',
+        kind: 'expense',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final settlementExp = Expense(
+        id: 3,
+        description: 'Settlement — Alice paid you',
+        totalAmount: 250,
+        currency: 'INR',
+        date: now,
+        createdBy: 'user-me',
+        splitType: 'exact',
+        kind: 'settlement',
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final friendProvider = _FakeFriendProvider(initialFriends: const []);
+      final expenseProvider = _FakeExpenseProvider(
+        monthPersonal: 0,
+        items: [soloExp, sharedExp, settlementExp],
+        personalIds: {1},
+      );
+
+      await tester.pumpWidget(
+        _wrapWithProviders(
+          const GroupsScreen(),
+          friendProvider: friendProvider,
+          expenseProvider: expenseProvider,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Hold to quick add'), findsNothing);
+      expect(find.text('Personal expenses'), findsOneWidget);
+
+      // FAB must sit 12dp above MediaQuery.padding.bottom (which includes the
+      // bottom navbar height when Scaffold.extendBody is true).
+      final fabBottom = tester.getBottomRight(find.byType(FloatingActionButton)).dy;
+      expect(915 - fabBottom, closeTo(12.0, 1.0));
+
+      // Tapping self card opens PersonalExpensesScreen listing only solo personal expenses.
+      await tester.tap(find.text('Rishi'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add personal expense'), findsOneWidget);
+      expect(find.text('Solo Coffee'), findsOneWidget);
+      expect(find.text('Shared Dinner'), findsNothing);
+      expect(find.text('Settlement — Alice paid you'), findsNothing);
+      expect(find.text('Settle up'), findsNothing);
+    });
+
+    testWidgets('activates horizontal rainbow stripe header when friend name contains chirag and is tapped 5 times in 5s',
+        (WidgetTester tester) async {
+      final friendProvider = _FakeFriendProvider(
+        initialFriends: const [
+          {'id': 'u-chirag', 'full_name': 'Chirag Verma', 'is_custom': false},
+        ],
+        detailsResponse: {
+          'profile': {
+            'id': 'u-chirag',
+            'full_name': 'Chirag Verma',
+            'username': 'chirag',
+            'avatar_url': null,
+            'is_custom': false,
+            'linked_user_id': null,
+          },
+          'expenses': <Map<String, dynamic>>[],
+          'payments': <Map<String, dynamic>>[],
+          'netBalance': 0.0,
+          'youAreOwed': 0.0,
+          'youOwe': 0.0,
+          'currency': 'INR',
+          'nets': <String, double>{},
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrapWithProviders(
+          const FriendDetailsScreen(friendId: 'u-chirag'),
+          friendProvider: friendProvider,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<AppBar>(find.byType(AppBar)).flexibleSpace,
+        isNull,
+      );
+
+      for (int i = 0; i < 5; i++) {
+        await tester.tap(find.text('Chirag Verma'));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(
+        tester.widget<AppBar>(find.byType(AppBar)).flexibleSpace,
+        isNotNull,
+      );
     });
   });
 }
