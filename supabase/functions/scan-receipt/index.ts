@@ -13,7 +13,7 @@
 // JWT verification stays on (the default), so only signed-in users of this
 // project can call it.
 
-const GEMINI_MODEL = "gemini-2.5-flash";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024; // decoded size
 
 const RECEIPT_PROMPT = `

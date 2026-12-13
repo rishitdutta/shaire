@@ -70,7 +70,7 @@ const QUESTIONS: Question[] = [
     a: (
       <>
         The photo is sent to the <InlineCode>scan-receipt</InlineCode> Supabase Edge Function, which uses Google
-        Gemini (gemini-2.5-flash) to extract the merchant, date, line items, taxes, and discounts. The Gemini API key
+        Gemini (gemini-3.5-flash-lite) to extract the merchant, date, line items, taxes, and discounts. The Gemini API key
         is a server-side secret and is never included in the app. Scanning needs an internet connection.
       </>
     ),

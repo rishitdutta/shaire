@@ -25,7 +25,7 @@ const HIGHLIGHTS: Highlight[] = [
     title: "Snap the receipt. Split it line by line.",
     body: "Take or upload a photo and Shaire extracts the merchant, date, total, every line item, and any taxes, fees, or discounts. Then assign each line to the people who actually had it.",
     points: [
-      "Runs Gemini 2.5 Flash through a Supabase Edge Function",
+      "Runs Gemini 3.5 Flash-Lite through a Supabase Edge Function",
       "The Gemini API key stays on the server and is never shipped in the app",
       "Add or fix lines by hand when a photo is hard to read",
       "Attach the receipt image to a PDF statement if you want a record",

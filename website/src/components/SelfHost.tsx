@@ -16,7 +16,7 @@ const TECH_STACK: Array<{ layer: string; tech: string }> = [
   { layer: "Client", tech: "Flutter, Dart, Provider, fl_chart, pdf / printing, home_widget, ota_update" },
   { layer: "Native widgets", tech: "Android AppWidgetProvider (Kotlin), iOS WidgetKit (Swift)" },
   { layer: "Backend", tech: "Supabase: Auth, PostgreSQL with RLS and RPCs, Realtime, Storage, Edge Functions" },
-  { layer: "Receipt OCR", tech: "Google Gemini (gemini-2.5-flash) via the scan-receipt Edge Function" },
+  { layer: "Receipt OCR", tech: "Google Gemini (gemini-3.5-flash-lite) via the scan-receipt Edge Function" },
   { layer: "Forecasting", tech: "Python prediction service" },
 ];
 

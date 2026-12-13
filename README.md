@@ -41,7 +41,7 @@ Shaire is an open-source Flutter app backed by Supabase for managing shared expe
 
 ### AI Receipt Scanning & Analytics
 
-- **Receipt OCR & itemization** — Snap or upload a receipt photo to extract merchant name, date, total, individual line items, taxes/fees, and discounts via the `scan-receipt` Supabase Edge Function (`gemini-2.5-flash`), then assign items to individual people.
+- **Receipt OCR & itemization** — Snap or upload a receipt photo to extract merchant name, date, total, individual line items, taxes/fees, and discounts via the `scan-receipt` Supabase Edge Function (`gemini-3.5-flash-lite`), then assign items to individual people.
 - **Spending charts & forecasting** — View category breakdowns, weekly spending trends, and paid-breakdown charts, alongside daily/weekly/monthly spending forecasts.
 
 ### Group Debt Simplification
@@ -64,7 +64,7 @@ Shaire is an open-source Flutter app backed by Supabase for managing shared expe
 | Client | Flutter, Dart (`^3.5.4`), Provider, `fl_chart`, `pdf` / `printing`, `home_widget`, `ota_update` |
 | Native Widgets | Android `AppWidgetProvider` (Kotlin) & iOS WidgetKit extension (Swift) |
 | Backend | Supabase (Auth, PostgreSQL with RLS & RPCs, Realtime, Storage, Edge Functions) |
-| Receipt OCR | Google Gemini (`gemini-2.5-flash`) via `supabase/functions/scan-receipt` |
+| Receipt OCR | Google Gemini (`gemini-3.5-flash-lite`) via `supabase/functions/scan-receipt` |
 | Spending Forecast | Python prediction service (`PredictionService`) |
 
 ## Project Structure
@@ -87,7 +87,7 @@ shaire/
 │   └── migrations/        # Ordered PostgreSQL migrations and RPC definitions
 ├── supabase/
 │   └── functions/
-│       └── scan-receipt/  # Deno Edge Function calling Gemini 2.5 Flash
+│       └── scan-receipt/  # Deno Edge Function calling Gemini 3.5 Flash-Lite
 ├── website/               # Product landing page (deployed to GitHub Pages)
 └── test/                  # Unit and widget tests
 ```
