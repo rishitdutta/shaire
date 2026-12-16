@@ -9,6 +9,7 @@ import '../providers/currency_provider.dart';
 import '../services/data_cache.dart';
 import '../services/expense_write_service.dart';
 import '../services/money.dart';
+import '../services/num_parse.dart';
 import '../services/debt_simplification_service.dart';
 import '../services/logger_service.dart';
 import '../services/realtime_service.dart';
@@ -541,6 +542,7 @@ class GroupProvider with ChangeNotifier {
     final Map<String, Map<String, double>> memberBalances = {};
     final expenseIds = expensesRes.map((e) => e['id'] as int).toList();
     final memberIds = members.map((m) => m['user_id'] as String).toList();
+    final Map<int, List<Map<String, dynamic>>> expenseParticipants = {};
     DebtSimplificationResult debtSummary = const DebtSimplificationResult(
       pairwiseDebts: [],
       simplifiedDebts: [],
@@ -567,7 +569,6 @@ class GroupProvider with ChangeNotifier {
         }
       }
 
-      final Map<int, List<Map<String, dynamic>>> expenseParticipants = {};
       for (final p in participantsRes) {
         final row = Map<String, dynamic>.from(p as Map);
         final uid = row['user_id']?.toString();
@@ -692,50 +693,18 @@ class GroupProvider with ChangeNotifier {
       }
     }
 
-    final Map<String, double> paidByMember = {};
-    if (expenseIds.isNotEmpty) {
-      try {
-        // Only the headline currency: amounts in different currencies
-        // cannot be added into one breakdown.
-        final chartCurrency = debtSummary.primaryCurrency.isNotEmpty
-            ? debtSummary.primaryCurrency
-            : CurrencyProvider.homeCode;
-        final nonSettlementExpIds = expensesRes
-            .where((e) => !Expense.isSettlementRecord(e))
-            .where((e) =>
-                (e['currency']?.toString() ?? chartCurrency) == chartCurrency)
-            .map((e) => e['id'] as int)
-            .toList();
-        if (nonSettlementExpIds.isNotEmpty) {
-          List<dynamic> pRows;
-          try {
-            pRows = await _supabase
-                .from('expense_participants')
-                .select('user_id, custom_friend_id, paid_amount')
-                .inFilter('expense_id', nonSettlementExpIds);
-          } catch (_) {
-            pRows = await _supabase
-                .from('expense_participants')
-                .select('user_id, paid_amount')
-                .inFilter('expense_id', nonSettlementExpIds);
-          }
-          for (final r in pRows) {
-            final uid = (r['user_id']?.toString().isNotEmpty == true)
-                ? r['user_id'].toString()
-                : r['custom_friend_id']?.toString();
-            if (uid == null || uid.isEmpty) continue;
-            final paid = (r['paid_amount'] is num)
-                ? (r['paid_amount'] as num).toDouble()
-                : (double.tryParse(r['paid_amount']?.toString() ?? '') ?? 0.0);
-            if (paid > 0) {
-              paidByMember[uid] = (paidByMember[uid] ?? 0.0) + paid;
-            }
-          }
-        }
-      } catch (e) {
-        LoggerService.warning('Could not compute group paidByMember: $e');
-      }
-    }
+    // Only the headline currency: amounts in different currencies
+    // cannot be added into one breakdown. Reuse the SECURITY DEFINER RPC
+    // participants map rather than re-querying `expense_participants` under RLS,
+    // which would hide payments on expenses created by other members.
+    final chartCurrency = debtSummary.primaryCurrency.isNotEmpty
+        ? debtSummary.primaryCurrency
+        : CurrencyProvider.homeCode;
+    final Map<String, double> paidByMember = computePaidByMember(
+      expenses: expensesRes,
+      expenseParticipants: expenseParticipants,
+      chartCurrency: chartCurrency,
+    );
 
     return {
       'groupName': groupName,
@@ -749,6 +718,35 @@ class GroupProvider with ChangeNotifier {
       'debtSummary': debtSummary,
       'paidByMember': paidByMember,
     };
+  }
+
+  /// Sums each member's `paid_amount` across non-settlement [expenses] in
+  /// [chartCurrency] using the pre-resolved [expenseParticipants] map.
+  static Map<String, double> computePaidByMember({
+    required List<Map<String, dynamic>> expenses,
+    required Map<int, List<Map<String, dynamic>>> expenseParticipants,
+    required String chartCurrency,
+  }) {
+    final paidByMember = <String, double>{};
+    for (final e in expenses) {
+      if (Expense.isSettlementRecord(e)) continue;
+      final rawCur = e['currency']?.toString() ?? '';
+      final cur = rawCur.isEmpty ? chartCurrency : rawCur;
+      if (cur != chartCurrency) continue;
+      final expId = (e['id'] as num?)?.toInt();
+      if (expId == null) continue;
+      for (final p in expenseParticipants[expId] ?? const []) {
+        final uid = (p['user_id']?.toString().isNotEmpty == true)
+            ? p['user_id'].toString()
+            : p['custom_friend_id']?.toString();
+        if (uid == null || uid.isEmpty) continue;
+        final paid = asDouble(p['paid_amount']);
+        if (paid > 0) {
+          paidByMember[uid] = (paidByMember[uid] ?? 0.0) + paid;
+        }
+      }
+    }
+    return paidByMember;
   }
 
   Future<void> updateGroupName(int groupId, String newName) async {

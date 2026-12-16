@@ -2,6 +2,96 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+/// Computed angular placement for one slice in [RoundedDonutChart].
+class DonutSliceLayout {
+  final double startAngle;
+  final double sweepAngle;
+  final double fraction;
+
+  const DonutSliceLayout({
+    required this.startAngle,
+    required this.sweepAngle,
+    required this.fraction,
+  });
+}
+
+/// Computes non-overlapping, uniformly gapped arc angles for positive [slices].
+///
+/// Any slice smaller than the visual minimum sweep is boosted to a clean pill
+/// width and the remaining larger slices share the remaining angular budget so
+/// every gap (left, right, and wrap-around) stays equal.
+@visibleForTesting
+List<DonutSliceLayout> computeDonutSliceLayouts({
+  required List<RoundedDonutSlice> slices,
+  required double midRadius,
+  required double sectionSpace,
+}) {
+  final n = slices.length;
+  if (n == 0) return const [];
+  final total = slices.fold<double>(0.0, (sum, s) => sum + s.value);
+  if (total <= 0) return const [];
+
+  if (n == 1) {
+    return const [
+      DonutSliceLayout(
+        startAngle: -math.pi / 2,
+        sweepAngle: 2 * math.pi,
+        fraction: 1.0,
+      ),
+    ];
+  }
+
+  final rawGapAngle =
+      sectionSpace > 0 ? sectionSpace / math.max(midRadius, 1.0) : 0.0;
+  final maxGapTotal = 2 * math.pi * 0.28;
+  final gapAngle = math.min(rawGapAngle, maxGapTotal / n);
+  final totalAvailable = 2 * math.pi - n * gapAngle;
+  final minSweep = math.min(0.065, totalAvailable / (n * 1.5));
+
+  final sweeps = List<double>.filled(n, 0.0);
+  final fixed = List<bool>.filled(n, false);
+  double remainingBudget = totalAvailable;
+  double remainingValue = total;
+
+  while (true) {
+    bool changed = false;
+    for (int i = 0; i < n; i++) {
+      if (fixed[i]) continue;
+      final share = remainingValue > 0
+          ? (slices[i].value / remainingValue) * remainingBudget
+          : remainingBudget / n;
+      if (share < minSweep) {
+        sweeps[i] = minSweep;
+        fixed[i] = true;
+        remainingBudget -= minSweep;
+        remainingValue -= slices[i].value;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  for (int i = 0; i < n; i++) {
+    if (!fixed[i]) {
+      sweeps[i] = remainingValue > 0
+          ? (slices[i].value / remainingValue) * remainingBudget
+          : 0.0;
+    }
+  }
+
+  final result = <DonutSliceLayout>[];
+  var currentAngle = -math.pi / 2 + gapAngle / 2;
+  for (int i = 0; i < n; i++) {
+    result.add(DonutSliceLayout(
+      startAngle: currentAngle,
+      sweepAngle: sweeps[i],
+      fraction: slices[i].value / total,
+    ));
+    currentAngle += sweeps[i] + gapAngle;
+  }
+  return result;
+}
+
 /// Data point for a single slice in [RoundedDonutChart].
 class RoundedDonutSlice {
   final double value;
@@ -97,42 +187,36 @@ class _RoundedDonutPainter extends CustomPainter {
     }
 
     final midR = (innerR + outerR) / 2;
-    final rawGapAngle = sectionSpace / math.max(midR, 1.0);
-    // Never let gaps consume more than 28% of the circle when many slices exist.
-    final maxGapTotal = 2 * math.pi * 0.28;
-    final gapAngle = math.min(rawGapAngle, maxGapTotal / slices.length);
+    final layouts = computeDonutSliceLayouts(
+      slices: slices,
+      midRadius: midR,
+      sectionSpace: sectionSpace,
+    );
 
-    var currentAngle = -math.pi / 2;
-
-    for (final slice in slices) {
-      final fraction = slice.value / total;
-      final rawSweep = fraction * 2 * math.pi;
-      final startAngle = currentAngle + gapAngle / 2;
-      final sweep = math.max(0.015, rawSweep - gapAngle);
-
+    for (int i = 0; i < slices.length; i++) {
+      final slice = slices[i];
+      final layout = layouts[i];
       final path = _buildRoundedArcPath(
         center: center,
         innerR: innerR,
         outerR: outerR,
-        startAngle: startAngle,
-        sweepAngle: sweep,
+        startAngle: layout.startAngle,
+        sweepAngle: layout.sweepAngle,
         cornerRadius: cornerRadius,
       );
       paint.color = slice.color;
       canvas.drawPath(path, paint);
 
-      if (fraction >= 0.06) {
+      if (layout.fraction >= 0.06) {
         _drawLabel(
           canvas,
           center: center,
-          midAngle: startAngle + sweep / 2,
+          midAngle: layout.startAngle + layout.sweepAngle / 2,
           midRadius: midR,
-          text: '${(fraction * 100).round()}%',
+          text: '${(layout.fraction * 100).round()}%',
           sliceColor: slice.color,
         );
       }
-
-      currentAngle += rawSweep;
     }
   }
 

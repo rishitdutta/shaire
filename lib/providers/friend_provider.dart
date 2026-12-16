@@ -1483,85 +1483,7 @@ class FriendProvider with ChangeNotifier {
         } catch (_) {}
       }
 
-      // Resolve actual payer names for expenses paid by a 3rd party
-      // (where neither you_paid nor friend_paid > 0).
-      final thirdPartyExpIds = expenses
-          .where((e) =>
-              (e['id'] as int) > 0 &&
-              e['is_settlement'] != true &&
-              ((e['you_paid'] as num?)?.toDouble() ?? 0.0) <= 0.01 &&
-              ((e['friend_paid'] as num?)?.toDouble() ?? 0.0) <= 0.01)
-          .map((e) => e['id'] as int)
-          .toList();
-      if (thirdPartyExpIds.isNotEmpty) {
-        try {
-          final payerRows = await _supabase
-              .from('expense_participants')
-              .select('expense_id, user_id, custom_friend_id, paid_amount')
-              .inFilter('expense_id', thirdPartyExpIds)
-              .gt('paid_amount', 0.01);
-          final uids = payerRows
-              .map((r) => r['user_id']?.toString())
-              .whereType<String>()
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
-          final cfIds = payerRows
-              .map((r) => r['custom_friend_id']?.toString())
-              .whereType<String>()
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
-          final Map<String, String> pNames = {};
-          if (uids.isNotEmpty) {
-            final profs = await _supabase
-                .from('profiles')
-                .select('id, full_name, username')
-                .inFilter('id', uids);
-            for (final p in profs) {
-              final fn = (p['full_name'] as String?)?.trim();
-              final un = (p['username'] as String?)?.trim();
-              pNames[p['id'].toString()] = (fn != null && fn.isNotEmpty)
-                  ? fn
-                  : (un != null && un.isNotEmpty ? un : 'Someone');
-            }
-          }
-          if (cfIds.isNotEmpty) {
-            final cfs = await _supabase
-                .from('custom_friends')
-                .select('id, name')
-                .inFilter('id', cfIds);
-            for (final c in cfs) {
-              pNames['cf:${c['id']}'] = (c['name'] ?? 'Someone').toString().trim();
-            }
-          }
-          final Map<int, List<String>> resolvedByExp = {};
-          for (final r in payerRows) {
-            final eid = (r['expense_id'] as num).toInt();
-            final uid = r['user_id']?.toString();
-            final cfId = r['custom_friend_id']?.toString();
-            final label = uid != null && uid.isNotEmpty
-                ? (uid == userId ? 'You' : (pNames[uid] ?? 'Someone'))
-                : (cfId != null && cfId.isNotEmpty
-                    ? (pNames['cf:$cfId'] ?? 'Someone')
-                    : 'Someone');
-            final list = resolvedByExp.putIfAbsent(eid, () => []);
-            if (!list.contains(label)) list.add(label);
-          }
-          for (final e in expenses) {
-            final names = resolvedByExp[e['id']];
-            if (names != null && names.isNotEmpty) {
-              e['payer_name'] = names.length == 1
-                  ? names.first
-                  : (names.length == 2
-                      ? '${names[0]} & ${names[1]}'
-                      : '${names.length} people');
-            }
-          }
-        } catch (e) {
-          LoggerService.warning('Third-party payer lookup skipped: $e');
-        }
-      }
+      await _hydrateThirdPartyPayers(expenses, userId);
 
       // 3. Fetch payments & include them in the unified timeline
       try {
@@ -1678,7 +1600,9 @@ class FriendProvider with ChangeNotifier {
                 DateTime.now();
             final payerName = (youPaid > 0.01 && friendPaid > 0.01)
                 ? 'You & $friendDisplayName'
-                : (friendPaid > 0.01 ? friendDisplayName : 'You');
+                : (friendPaid > 0.01
+                    ? friendDisplayName
+                    : (youPaid > 0.01 ? 'You' : 'Unknown'));
 
             expenses.add({
               'id': eid,
@@ -1699,6 +1623,7 @@ class FriendProvider with ChangeNotifier {
               'group_name': grp?['name']?.toString(),
             });
           }
+          await _hydrateThirdPartyPayers(expenses, userId);
         }
       } catch (e) {
         LoggerService.warning('Online custom friend expenses skipped: $e');
@@ -1801,6 +1726,91 @@ class FriendProvider with ChangeNotifier {
   }
 
   // ── Realtime invalidation ────────────────────────────────────────────────
+
+  /// Resolves actual payer names for expenses paid by a 3rd party
+  /// (where neither `you_paid` nor `friend_paid` > 0).
+  Future<void> _hydrateThirdPartyPayers(
+    List<Map<String, dynamic>> expenses,
+    String userId,
+  ) async {
+    final thirdPartyExpIds = expenses
+        .where((e) =>
+            (e['id'] as int) > 0 &&
+            e['is_settlement'] != true &&
+            ((e['you_paid'] as num?)?.toDouble() ?? 0.0) <= 0.01 &&
+            ((e['friend_paid'] as num?)?.toDouble() ?? 0.0) <= 0.01)
+        .map((e) => e['id'] as int)
+        .toList();
+    if (thirdPartyExpIds.isEmpty) return;
+
+    try {
+      final payerRows = await _supabase
+          .from('expense_participants')
+          .select('expense_id, user_id, custom_friend_id, paid_amount')
+          .inFilter('expense_id', thirdPartyExpIds)
+          .gt('paid_amount', 0.01);
+      final uids = payerRows
+          .map((r) => r['user_id']?.toString())
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+      final cfIds = payerRows
+          .map((r) => r['custom_friend_id']?.toString())
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+      final Map<String, String> pNames = {};
+      if (uids.isNotEmpty) {
+        final profs = await _supabase
+            .from('profiles')
+            .select('id, full_name, username')
+            .inFilter('id', uids);
+        for (final p in profs) {
+          final fn = (p['full_name'] as String?)?.trim();
+          final un = (p['username'] as String?)?.trim();
+          pNames[p['id'].toString()] = (fn != null && fn.isNotEmpty)
+              ? fn
+              : (un != null && un.isNotEmpty ? un : 'Someone');
+        }
+      }
+      if (cfIds.isNotEmpty) {
+        final cfs = await _supabase
+            .from('custom_friends')
+            .select('id, name')
+            .inFilter('id', cfIds);
+        for (final c in cfs) {
+          pNames['cf:${c['id']}'] = (c['name'] ?? 'Someone').toString().trim();
+        }
+      }
+      final Map<int, List<String>> resolvedByExp = {};
+      for (final r in payerRows) {
+        final eid = (r['expense_id'] as num).toInt();
+        final uid = r['user_id']?.toString();
+        final cfId = r['custom_friend_id']?.toString();
+        final label = uid != null && uid.isNotEmpty
+            ? (uid == userId ? 'You' : (pNames[uid] ?? 'Someone'))
+            : (cfId != null && cfId.isNotEmpty
+                ? (pNames['cf:$cfId'] ?? 'Someone')
+                : 'Someone');
+        final list = resolvedByExp.putIfAbsent(eid, () => []);
+        if (!list.contains(label)) list.add(label);
+      }
+      for (final e in expenses) {
+        final names = resolvedByExp[e['id']];
+        if (names != null && names.isNotEmpty) {
+          e['payer_name'] = names.length == 1
+              ? names.first
+              : (names.length == 2
+                  ? '${names[0]} & ${names[1]}'
+                  : '${names.length} people');
+        }
+      }
+    } catch (e) {
+      LoggerService.warning('Third-party payer lookup skipped: $e');
+    }
+  }
 
   StreamSubscription<String>? _realtimeSub;
 
