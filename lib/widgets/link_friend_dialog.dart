@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../providers/friend_provider.dart';
+import '../services/friendly_error.dart';
 
 class LinkFriendDialog extends StatefulWidget {
   final FriendProvider friendProvider;
@@ -13,14 +14,15 @@ class LinkFriendDialog extends StatefulWidget {
     required this.friendName,
   });
 
-  /// Helper to show the dialog and return true if successfully linked
-  static Future<bool?> show(
+  /// Shows the dialog. Returns null if cancelled; otherwise the account, and
+  /// whether it is linked already or waiting for them to accept.
+  static Future<({bool merged, String userId})?> show(
     BuildContext context, {
     required FriendProvider friendProvider,
     required String customFriendId,
     required String friendName,
   }) {
-    return showDialog<bool>(
+    return showDialog<({bool merged, String userId})>(
       context: context,
       builder: (ctx) => LinkFriendDialog(
         friendProvider: friendProvider,
@@ -60,20 +62,24 @@ class _LinkFriendDialogState extends State<LinkFriendDialog> {
     });
 
     try {
-      await widget.friendProvider
+      final result = await widget.friendProvider
           .linkCustomFriend(widget.customFriendId, input);
       if (mounted) {
-        Navigator.pop(context, true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${widget.friendName} connected to $input!')),
+        final messenger = ScaffoldMessenger.of(context);
+        Navigator.pop(context, result);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(result.merged
+                ? '${widget.friendName} connected to $input!'
+                : 'Friend request sent. ${widget.friendName} will be connected once they accept.'),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _isSubmitting = false;
-          _errorMessage =
-              e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+          _errorMessage = friendlyError(e);
         });
       }
     }
@@ -113,7 +119,7 @@ class _LinkFriendDialogState extends State<LinkFriendDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _isSubmitting ? null : () => Navigator.pop(context, false),
+          onPressed: _isSubmitting ? null : () => Navigator.pop(context),
           child: const Text('CANCEL'),
         ),
         ElevatedButton(

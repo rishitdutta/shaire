@@ -113,5 +113,14 @@ void main() {
       await CustomFriendBalanceService.clearFriendData('cf2');
       expect(await CustomFriendBalanceService.friendIdsWithLocalData(), {'cf3'});
     });
+
+    test('archiveFriendData stops counting the data but keeps a copy', () async {
+      await CustomFriendBalanceService.archiveFriendData('cf3');
+      expect(await CustomFriendBalanceService.friendIdsWithLocalData(), {'cf2'});
+      expect((await CustomFriendBalanceService.getBalance('cf3'))['youOwe'], 0.0);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('uploaded_custom_friend_balance_cf3'),
+          '{"youOwe":5.0,"youAreOwed":0.0}');
+    });
   });
 }

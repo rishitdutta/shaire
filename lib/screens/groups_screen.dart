@@ -240,9 +240,9 @@ class _GroupsScreenState extends State<GroupsScreen>
         content: Text(
           count == 1
               ? (hasCustom
-                  ? 'Are you sure you want to remove $singleName? Local balances and custom friend data for $singleName will be cleared.'
+                  ? 'Are you sure you want to remove $singleName? This only works if they have no shared expenses or groups.'
                   : 'Are you sure you want to remove $singleName from your friends list? Existing shared expense history will stay intact.')
-              : 'Are you sure you want to remove $count selected friends from your list?${hasCustom ? ' Local balances for any custom friends will also be cleared.' : ''}',
+              : 'Are you sure you want to remove $count selected friends from your list?${hasCustom ? ' Name-only friends who still have shared expenses or groups will be kept.' : ''}',
         ),
         actions: [
           TextButton(

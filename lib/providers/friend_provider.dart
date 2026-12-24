@@ -204,10 +204,17 @@ class FriendProvider with ChangeNotifier {
           if (linkedId != null &&
               linkedId.isNotEmpty &&
               acceptedFriendIdSet.contains(linkedId)) {
-            // Friend accepted! Migrate all local expenses/settlements/groups
-            // into the real user and remove the duplicate name-only entry.
-            await _finalizeCustomFriendMerge(cfId, linkedId);
-            continue;
+            // They accepted: move everything to their account. If that fails
+            // nothing has changed, so keep showing the name-only friend and
+            // try again on the next refresh.
+            try {
+              await _linkRpc('merge_custom_friend', cfId, linkedId);
+              DataCache.instance.invalidate();
+              BalanceService.instance.invalidate();
+              continue;
+            } catch (e) {
+              LoggerService.error('Could not finish linking $cfId', e);
+            }
           }
 
           final bool isPendingLink = linkedId != null && linkedId.isNotEmpty;
@@ -855,91 +862,39 @@ class FriendProvider with ChangeNotifier {
     }
   }
 
-  /// Migrates all local name-only expenses, settlements, and group memberships
-  /// to [targetUserId], then removes the redundant `custom_friends` row.
-  Future<void> _finalizeCustomFriendMerge(
-      String customFriendId, String targetUserId) async {
-    final userId = currentUserId;
-    if (userId == null) return;
-
+  /// Database functions that link a name-only friend (see
+  /// `database/migrations/20261224_safe_custom_friend_linking.sql`). There is
+  /// deliberately no fallback made of separate requests: one of them failing
+  /// halfway is how people's expenses were lost before.
+  Future<Map<String, dynamic>> _linkRpc(
+      String name, String customFriendId, String targetUserId) async {
+    // Anything still kept only on this device goes online first, so it moves
+    // with everything else.
+    if (!await LocalFriendDataUpload.uploadFriend(customFriendId)) {
+      throw Exception(
+          "Couldn't upload this friend's older expenses yet, so nothing was changed. Please try again.");
+    }
     try {
-      // Anything still kept on this device goes online first, so the
-      // reassignment below carries it over with everything else. If that
-      // fails, stop: merging now would lose those records.
-      if (!await LocalFriendDataUpload.uploadFriend(customFriendId)) {
-        LoggerService.warning(
-            'Merge of $customFriendId postponed: local records not uploaded yet.');
-        return;
-      }
-
-      // Migrate any DB rows pointing at customFriendId (both user_id and custom_friend_id)
-      try {
-        await _supabase
-            .from('expense_participants')
-            .update({'user_id': targetUserId})
-            .eq('user_id', customFriendId);
-      } catch (_) {}
-      try {
-        final cfParts = await _supabase
-            .from('expense_participants')
-            .select('id, expense_id')
-            .eq('custom_friend_id', customFriendId);
-        for (final row in cfParts) {
-          final rowId = row['id'];
-          final eid = row['expense_id'];
-          final existingTarget = await _supabase
-              .from('expense_participants')
-              .select('id')
-              .eq('expense_id', eid)
-              .eq('user_id', targetUserId)
-              .limit(1);
-          if (existingTarget.isEmpty) {
-            await _supabase
-                .from('expense_participants')
-                .update({'user_id': targetUserId, 'custom_friend_id': null})
-                .eq('id', rowId);
-          } else {
-            await _supabase
-                .from('expense_participants')
-                .delete()
-                .eq('id', rowId);
-          }
-        }
-      } catch (_) {}
-      try {
-        await _supabase
-            .from('group_members')
-            .update({'user_id': targetUserId, 'custom_friend_id': null})
-            .eq('custom_friend_id', customFriendId);
-      } catch (_) {}
-      try {
-        await _supabase
-            .from('payments')
-            .update({'from_user_id': targetUserId})
-            .eq('from_user_id', customFriendId);
-        await _supabase
-            .from('payments')
-            .update({'to_user_id': targetUserId})
-            .eq('to_user_id', customFriendId);
-      } catch (_) {}
-
-      // Remove the now-merged custom_friends row and clear local cache
-      await _supabase.from('custom_friends').delete().eq('id', customFriendId);
-      await CustomFriendBalanceService.clearFriendData(customFriendId);
-      DataCache.instance.invalidate('expenses');
-      DataCache.instance.invalidate('overall_balances');
-      DataCache.instance.invalidate('groups');
-    } catch (e) {
-      LoggerService.warning('Error finalizing custom friend merge: $e');
+      final res = await _supabase.rpc(name, params: {
+        'p_custom_friend_id': customFriendId,
+        'p_target_user_id': targetUserId,
+      });
+      return Map<String, dynamic>.from(res as Map);
+    } on PostgrestException catch (e) {
+      if (!ExpenseWriteService.isMissingRpc(e, name)) rethrow;
+      throw Exception(
+          'Connecting friends needs the latest database update. Nothing was changed.');
     }
   }
 
   /// Links a name-only friend to a real Shaire account.
   ///
-  /// If you are already accepted friends, merges immediately and returns `true`.
-  /// Otherwise sends a pending friend request, keeps local expenses intact, and
-  /// returns `false` (auto-merges as soon as they accept).
-  Future<bool> linkCustomFriend(
+  /// If you are friends, or can connect directly, everything moves to their
+  /// account in one database transaction and `merged` is true. Otherwise a
+  /// friend request is sent, nothing moves, and `merged` is false; the merge
+  /// happens as soon as they accept. Throws (having changed nothing) on
+  /// failure.
+  Future<({bool merged, String userId})> linkCustomFriend(
       String customFriendId, String usernameOrEmail) async {
     if (currentUserId == null) throw Exception("Not logged in");
     final input = normalizeFriendQuery(usernameOrEmail);
@@ -959,46 +914,32 @@ class FriendProvider with ChangeNotifier {
         throw Exception("You cannot link your own account");
       }
 
-      // Check existing friendship status
-      final existingList = await _supabase
-          .from('friendships')
-          .select('id, status')
-          .or('and(user_id_1.eq.$currentUserId,user_id_2.eq.$targetUserId),and(user_id_1.eq.$targetUserId,user_id_2.eq.$currentUserId)')
-          .limit(1);
-      final existingFriendship =
-          existingList.isNotEmpty ? existingList.first : null;
+      final result =
+          await _linkRpc('link_custom_friend', customFriendId, targetUserId);
+      final merged = result['status'] == 'merged';
 
-      final bool alreadyAccepted =
-          existingFriendship != null && existingFriendship['status'] == 'accepted';
-
-      if (alreadyAccepted) {
-        await _finalizeCustomFriendMerge(customFriendId, targetUserId);
-        await fetchFriendsAndRequests(force: true);
-        return true;
+      if (result['new_request'] == true) {
+        try {
+          final myName =
+              app_notif.NotificationService.currentUserDisplayName(_supabase);
+          await app_notif.NotificationService().notifyUsersBatch(
+            recipientUserIds: [targetUserId],
+            type: merged ? 'friend_accepted' : 'friend_request',
+            relatedEntityType: 'friendship',
+            contentBuilder: (_) => merged
+                ? '$myName added you as a friend'
+                : '$myName sent you a friend request',
+          );
+        } catch (e) {
+          LoggerService.warning('Linked, but could not notify them: $e');
+        }
       }
 
-      // Not accepted yet: send pending invite (if not already pending) and
-      // mark custom_friends.linked_user_id so it auto-merges on acceptance.
-      if (existingFriendship == null) {
-        await _supabase.from('friendships').insert({
-          'user_id_1': currentUserId,
-          'user_id_2': targetUserId,
-          'status': 'pending',
-        });
-      } else if (existingFriendship['status'] == 'rejected') {
-        await _supabase.from('friendships').update({
-          'user_id_1': currentUserId,
-          'user_id_2': targetUserId,
-          'status': 'pending',
-        }).eq('id', existingFriendship['id']);
-      }
-
-      await _supabase.from('custom_friends').update({
-        'linked_user_id': targetUserId,
-      }).eq('id', customFriendId);
-
+      // Expenses, groups, events and balances can all have changed.
+      DataCache.instance.invalidate();
+      BalanceService.instance.invalidate();
       await fetchFriendsAndRequests(force: true);
-      return false;
+      return (merged: merged, userId: targetUserId);
     } catch (e) {
       LoggerService.error("Error linking custom friend", e);
       _isLoading = false;
@@ -1015,11 +956,17 @@ class FriendProvider with ChangeNotifier {
     if (uid == null) throw Exception("Not logged in");
 
     if (isCustom) {
-      await _supabase
+      // The database refuses this while they still have shared expenses or
+      // groups. Local data is only cleared once the delete is confirmed.
+      final deleted = await _supabase
           .from('custom_friends')
           .delete()
           .eq('id', friendId)
-          .eq('user_id', uid);
+          .eq('user_id', uid)
+          .select('id');
+      if (deleted.isEmpty) {
+        throw Exception('Could not remove this friend. Nothing was changed.');
+      }
       await CustomFriendBalanceService.clearFriendData(friendId);
     } else {
       final deleted = await _supabase

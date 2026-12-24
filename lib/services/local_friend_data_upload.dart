@@ -12,7 +12,7 @@ import 'logger_service.dart';
 import 'money.dart';
 
 /// Moves name-only friend balances that older versions kept only on this
-/// device into the database, then deletes the local copy.
+/// device into the database, then sets the local copy aside.
 ///
 /// Each local record becomes a normal two-person expense (or settlement), so
 /// it syncs, survives a reinstall and is counted by the same balance code as
@@ -69,7 +69,7 @@ class LocalFriendDataUpload {
     final stored = await CustomFriendBalanceService.getBalance(friendId);
     final storedNet = (stored['youAreOwed'] ?? 0.0) - (stored['youOwe'] ?? 0.0);
     if (records.isEmpty && storedNet.abs() < CurrencyBalances.epsilon) {
-      await CustomFriendBalanceService.clearFriendData(friendId);
+      await CustomFriendBalanceService.archiveFriendData(friendId);
       return true;
     }
 
@@ -228,7 +228,7 @@ class LocalFriendDataUpload {
         }
       }
 
-      await CustomFriendBalanceService.clearFriendData(friendId);
+      await CustomFriendBalanceService.archiveFriendData(friendId);
       return true;
     } catch (e) {
       LoggerService.warning('Could not move local data for $friendId online: $e');

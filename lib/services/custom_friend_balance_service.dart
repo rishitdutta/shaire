@@ -11,6 +11,7 @@ import 'logger_service.dart';
 class CustomFriendBalanceService {
   static const String _balanceKeyPrefix = 'custom_friend_balance_';
   static const String _expensesKeyPrefix = 'custom_friend_expenses_';
+  static const String _backupPrefix = 'uploaded_';
 
   /// Ids of name-only friends with data still stored on this device.
   static Future<Set<String>> friendIdsWithLocalData() async {
@@ -193,12 +194,30 @@ class CustomFriendBalanceService {
     }
   }
 
-  /// Clear all cached data for a custom friend when deleted
+  /// Sets a friend's local data aside once it has been uploaded. It no longer
+  /// counts towards balances, but a copy stays on the device in case anything
+  /// in it could not be read or uploaded.
+  static Future<void> archiveFriendData(String customFriendId) async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final prefix in [_balanceKeyPrefix, _expensesKeyPrefix]) {
+      final key = '$prefix$customFriendId';
+      final raw = prefs.getString(key);
+      if (raw == null) continue;
+      if (await prefs.setString('$_backupPrefix$key', raw)) {
+        await prefs.remove(key);
+      }
+    }
+  }
+
+  /// Permanently clears a friend's local data. Only for when the user removes
+  /// the friend or resets the account.
   static Future<void> clearFriendData(String customFriendId) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('$_balanceKeyPrefix$customFriendId');
       await prefs.remove('$_expensesKeyPrefix$customFriendId');
+      await prefs.remove('$_backupPrefix$_balanceKeyPrefix$customFriendId');
+      await prefs.remove('$_backupPrefix$_expensesKeyPrefix$customFriendId');
       LoggerService.info(
           'Cleared local data for custom friend $customFriendId');
     } catch (e) {

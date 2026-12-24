@@ -131,13 +131,22 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
     final friendProvider = Provider.of<FriendProvider>(context, listen: false);
     final fid = widget.friendId.toString();
     final fname = _friendProfile?['full_name'] ?? 'Friend';
-    final success = await LinkFriendDialog.show(
+    final result = await LinkFriendDialog.show(
       context,
       friendProvider: friendProvider,
       customFriendId: fid,
       friendName: fname,
     );
-    if (success == true && mounted) {
+    if (result == null || !mounted) return;
+    if (result.merged) {
+      // The name-only friend is gone; continue on their real account.
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => FriendDetailsScreen(friendId: result.userId),
+        ),
+      );
+    } else {
       await _loadFriendDetails();
     }
   }
@@ -206,7 +215,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         title: const Text('Remove Friend'),
         content: Text(
           isCustomUnlinked
-              ? 'Are you sure you want to remove $fname? All shared balances and local history for this friend will be removed.'
+              ? 'Are you sure you want to remove $fname? This only works if they have no shared expenses or groups.'
               : 'Are you sure you want to remove $fname from your friends list? Existing shared expense history will stay intact.',
         ),
         actions: [
@@ -251,7 +260,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
           setState(() => _loading = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Failed to remove friend: ${friendlyError(e)}'),
+              content: Text(friendlyError(e)),
               backgroundColor: AppSemanticColors.negativeFill,
             ),
           );

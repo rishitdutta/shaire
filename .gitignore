@@ -50,3 +50,6 @@ app.*.map.json
 # Supabase CLI local temp state
 supabase/.temp/
 
+
+# One-off data recovery scripts (contain real people's expense data)
+/database/recovery/
