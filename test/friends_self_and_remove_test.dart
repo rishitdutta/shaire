@@ -273,6 +273,14 @@ class _FakeEventProvider extends ChangeNotifier implements EventProvider {
   List<GroupEvent> eventsForGroup(int groupId) => const [];
 
   @override
+  List<GroupEvent> eventsForQuickExpense({
+    String? userId,
+    Set<String>? friendIds,
+    DateTime? now,
+  }) =>
+      const [];
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

@@ -4,10 +4,13 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import '../database/group_event.dart';
 import '../models/expense_category.dart';
 import '../providers/currency_provider.dart';
+import '../providers/event_provider.dart';
 import '../providers/expense_provider.dart';
 import '../providers/friend_provider.dart';
+import '../providers/group_provider.dart';
 import '../services/amount_calculator.dart';
 import '../services/expense_write_service.dart';
 import '../services/friendly_error.dart';
@@ -27,6 +30,7 @@ class FriendQuickActionModal extends StatefulWidget {
   final String? initialDescription;
   final bool initialSplitEqually;
   final bool isPersonal;
+  final GroupEvent? initialEvent;
 
   const FriendQuickActionModal({
     super.key,
@@ -36,6 +40,7 @@ class FriendQuickActionModal extends StatefulWidget {
     this.initialDescription,
     this.initialSplitEqually = false,
     this.isPersonal = false,
+    this.initialEvent,
   });
 
   /// Displays the modal in personal-expense mode (solo expense, no friend).
@@ -43,6 +48,7 @@ class FriendQuickActionModal extends StatefulWidget {
     BuildContext context, {
     VoidCallback? onExpenseAdded,
     String? initialDescription,
+    GroupEvent? initialEvent,
   }) {
     return show(
       context,
@@ -50,6 +56,7 @@ class FriendQuickActionModal extends StatefulWidget {
       onExpenseAdded: onExpenseAdded,
       initialDescription: initialDescription,
       isPersonal: true,
+      initialEvent: initialEvent,
     );
   }
 
@@ -62,6 +69,7 @@ class FriendQuickActionModal extends StatefulWidget {
     String? initialDescription,
     bool initialSplitEqually = false,
     bool isPersonal = false,
+    GroupEvent? initialEvent,
   }) {
     CurrencyProvider? currencyProvider;
     try {
@@ -74,6 +82,14 @@ class FriendQuickActionModal extends StatefulWidget {
     ExpenseProvider? expenseProvider;
     try {
       expenseProvider = Provider.of<ExpenseProvider>(context, listen: false);
+    } catch (_) {}
+    EventProvider? eventProvider;
+    try {
+      eventProvider = Provider.of<EventProvider>(context, listen: false);
+    } catch (_) {}
+    GroupProvider? groupProvider;
+    try {
+      groupProvider = Provider.of<GroupProvider>(context, listen: false);
     } catch (_) {}
 
     return showModalBottomSheet(
@@ -91,6 +107,10 @@ class FriendQuickActionModal extends StatefulWidget {
             ChangeNotifierProvider.value(value: friendProvider),
           if (expenseProvider != null)
             ChangeNotifierProvider.value(value: expenseProvider),
+          if (eventProvider != null)
+            ChangeNotifierProvider.value(value: eventProvider),
+          if (groupProvider != null)
+            ChangeNotifierProvider.value(value: groupProvider),
         ],
         child: FriendQuickActionModal(
           friend: friend,
@@ -99,6 +119,7 @@ class FriendQuickActionModal extends StatefulWidget {
           initialDescription: initialDescription,
           initialSplitEqually: initialSplitEqually,
           isPersonal: isPersonal,
+          initialEvent: initialEvent,
         ),
       ),
     );
@@ -120,12 +141,14 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
   DateTime _selectedDate = DateTime.now();
   bool _isLoading = false;
   List<String> _tags = List<String>.from(QuickTagsService.defaultTags);
+  GroupEvent? _selectedEvent;
   late String _displayName;
 
   @override
   void initState() {
     super.initState();
     _splitEqually = widget.initialSplitEqually;
+    _selectedEvent = widget.initialEvent;
     _displayName = widget.friend['full_name'] ??
         widget.friend['username'] ??
         widget.friend['name'] ??
@@ -136,6 +159,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
       _category = _guessCategory(_descriptionController.text);
     }
     _loadTags();
+    _loadEvents();
     _amountFocusNode.addListener(_onAmountFocusChanged);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -167,6 +191,47 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
     if (mounted) {
       setState(() => _tags = tags);
     }
+  }
+
+  Future<void> _loadEvents() async {
+    EventProvider? eventProvider;
+    try {
+      eventProvider = Provider.of<EventProvider>(context, listen: false);
+    } catch (_) {
+      return;
+    }
+    GroupProvider? groupProvider;
+    try {
+      groupProvider = Provider.of<GroupProvider>(context, listen: false);
+    } catch (_) {}
+
+    final fallbackGroupIds = [
+      for (final g in groupProvider?.groups ?? const <Map<String, dynamic>>[])
+        if (g['id'] is int) g['id'] as int,
+    ];
+    try {
+      await eventProvider.fetchAllMyEvents(fallbackGroupIds: fallbackGroupIds);
+    } catch (_) {}
+  }
+
+  Set<String> get _friendMemberIds {
+    final linked = _linkedUserId?.trim();
+    if (linked != null && linked.isNotEmpty) return {linked};
+    final fid = _friendId?.toString().trim();
+    if (fid != null && fid.isNotEmpty) return {fid};
+    return const {};
+  }
+
+  (String code, String symbol) _effectiveCurrency(
+      CurrencyProvider? currencyProvider) {
+    final eventCurrency = _selectedEvent?.currency?.trim();
+    if (eventCurrency != null && eventCurrency.isNotEmpty) {
+      return (eventCurrency, CurrencyProvider.symbolFor(eventCurrency));
+    }
+    return (
+      currencyProvider?.currencyCode ?? 'INR',
+      currencyProvider?.currencySymbol ?? '₹',
+    );
   }
 
   bool get _isCustom =>
@@ -298,8 +363,9 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
         currencyProvider =
             Provider.of<CurrencyProvider>(context, listen: false);
       } catch (_) {}
-      final currencyCode = currencyProvider?.currencyCode ?? 'INR';
-      final currencySymbol = currencyProvider?.currencySymbol ?? '₹';
+      final (currencyCode, currencySymbol) =
+          _effectiveCurrency(currencyProvider);
+      final selectedEvent = _selectedEvent;
 
       bool queuedOffline = false;
       try {
@@ -309,6 +375,8 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
             description: _descriptionController.text.trim(),
             currencyCode: currencyCode,
             categoryId: _category.id,
+            eventId: selectedEvent?.id,
+            groupId: selectedEvent?.groupId,
             date: _selectedDate,
           );
         } else {
@@ -324,6 +392,8 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
             currencySymbol: currencySymbol,
             splitEqually: _splitEqually,
             categoryId: _category.id,
+            eventId: selectedEvent?.id,
+            groupId: selectedEvent?.groupId,
             date: _selectedDate,
           );
         }
@@ -345,6 +415,8 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                 'split_type': 'exact',
                 'kind': 'expense',
                 'category_id': _category.id,
+                if (selectedEvent != null) 'event_id': selectedEvent.id,
+                if (selectedEvent != null) 'group_id': selectedEvent.groupId,
               },
               'participants': [
                 {
@@ -379,6 +451,20 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
             unawaited(QuickAccessService.instance.recordFriendAccess(accessId));
           }
         }
+        if (selectedEvent != null) {
+          try {
+            final eventProvider =
+                Provider.of<EventProvider>(context, listen: false);
+            eventProvider.invalidateEvent(
+              selectedEvent.id,
+              groupId: selectedEvent.groupId,
+            );
+            unawaited(eventProvider.fetchEventsForGroup(
+              selectedEvent.groupId,
+              force: true,
+            ));
+          } catch (_) {}
+        }
         try {
           await Future.wait([
             if (!widget.isPersonal)
@@ -405,14 +491,18 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
           return;
         }
 
+        final eventSuffix = selectedEvent != null
+            ? ' in ${selectedEvent.displayLabel}'
+            : '';
         final String statusText;
         if (widget.isPersonal) {
-          statusText = 'Personal expense recorded ($currencySymbol${amount.toStringAsFixed(2)})';
+          statusText =
+              'Personal expense recorded$eventSuffix ($currencySymbol${amount.toStringAsFixed(2)})';
         } else {
           final netEffect = _splitEqually ? amount / 2.0 : amount;
           statusText = _paidByYou
-              ? 'Expense recorded! $_friendFirstName owes you $currencySymbol${netEffect.toStringAsFixed(2)}'
-              : 'Expense recorded! You owe $_friendFirstName $currencySymbol${netEffect.toStringAsFixed(2)}';
+              ? 'Expense recorded$eventSuffix! $_friendFirstName owes you $currencySymbol${netEffect.toStringAsFixed(2)}'
+              : 'Expense recorded$eventSuffix! You owe $_friendFirstName $currencySymbol${netEffect.toStringAsFixed(2)}';
         }
 
         ScaffoldMessenger.of(context).showSnackBar(
@@ -447,7 +537,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
     try {
       currencyProvider = Provider.of<CurrencyProvider>(context);
     } catch (_) {}
-    final currencySymbol = currencyProvider?.currencySymbol ?? '₹';
+    final (_, currencySymbol) = _effectiveCurrency(currencyProvider);
 
     final currentAmount =
         AmountCalculator.evaluate(_amountController.text) ?? 0.0;
@@ -727,6 +817,14 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
             ),
             const SizedBox(height: 10),
 
+            // Event chips row (shown when eligible non-archived events exist)
+            _EventChipsRow(
+              friendIds: widget.isPersonal ? null : _friendMemberIds,
+              selectedEvent: _selectedEvent,
+              initialEvent: widget.initialEvent,
+              onSelected: (event) => setState(() => _selectedEvent = event),
+            ),
+
             // Compact Date & Category metadata pills
             Row(
               children: [
@@ -776,6 +874,141 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _EventChipsRow extends StatelessWidget {
+  final Set<String>? friendIds;
+  final GroupEvent? selectedEvent;
+  final GroupEvent? initialEvent;
+  final ValueChanged<GroupEvent?> onSelected;
+
+  const _EventChipsRow({
+    required this.friendIds,
+    required this.selectedEvent,
+    required this.initialEvent,
+    required this.onSelected,
+  });
+
+  static bool _sameEventList(List<GroupEvent> a, List<GroupEvent> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].displayLabel != b[i].displayLabel ||
+          a[i].status != b[i].status ||
+          a[i].currency != b[i].currency) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  List<GroupEvent> _withPinned(List<GroupEvent> loaded) {
+    final ids = loaded.map((e) => e.id).toSet();
+    final pinned = <GroupEvent>[];
+    for (final ev in [selectedEvent, initialEvent]) {
+      if (ev != null && ids.add(ev.id)) {
+        pinned.add(ev);
+      }
+    }
+    if (pinned.isEmpty) return loaded;
+    return [...pinned, ...loaded];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasEventProvider = _hasEventProvider(context);
+    if (!hasEventProvider) {
+      return QuickExpenseEventChips(
+        events: _withPinned(const []),
+        selectedEventId: selectedEvent?.id,
+        onSelected: onSelected,
+      );
+    }
+
+    return Selector<EventProvider, List<GroupEvent>>(
+      selector: (_, provider) =>
+          provider.eventsForQuickExpense(friendIds: friendIds),
+      shouldRebuild: (prev, next) => !_sameEventList(prev, next),
+      builder: (context, events, _) => QuickExpenseEventChips(
+        events: _withPinned(events),
+        selectedEventId: selectedEvent?.id,
+        onSelected: onSelected,
+      ),
+    );
+  }
+
+  static bool _hasEventProvider(BuildContext context) {
+    try {
+      Provider.of<EventProvider>(context, listen: false);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// Horizontal selectable chip row for tagging a quick expense to an event.
+class QuickExpenseEventChips extends StatelessWidget {
+  final List<GroupEvent> events;
+  final int? selectedEventId;
+  final ValueChanged<GroupEvent?> onSelected;
+
+  const QuickExpenseEventChips({
+    super.key,
+    required this.events,
+    required this.selectedEventId,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (events.isEmpty) return const SizedBox.shrink();
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Icon(
+            Icons.event_outlined,
+            size: 16,
+            color: colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final ev in events)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilterChip(
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 180),
+                          child: Text(
+                            ev.displayLabel,
+                            style: const TextStyle(fontSize: 12),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        selected: selectedEventId == ev.id,
+                        showCheckmark: true,
+                        selectedColor: colorScheme.primaryContainer,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize:
+                            MaterialTapTargetSize.shrinkWrap,
+                        onSelected: (selected) =>
+                            onSelected(selected ? ev : null),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

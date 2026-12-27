@@ -14,6 +14,7 @@ import 'package:shaire/services/deep_link_service.dart';
 import 'package:shaire/services/friendly_error.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shaire/widgets/create_event_sheet.dart';
+import 'package:shaire/widgets/friend_quick_action_modal.dart';
 
 void main() {
   group('EventProvider.computeEventDebts', () {
@@ -667,6 +668,228 @@ void main() {
       }
       expect(sql, contains('before leaving the group.'));
       expect(sql, contains("so they can''t be removed. Move or delete those expenses first."));
+    });
+  });
+
+  group('Quick Expense event chips', () {
+    GroupEvent makeEvent({
+      required int id,
+      required String name,
+      String? emoji,
+      String status = GroupEvent.statusActive,
+      DateTime? startDate,
+      DateTime? endDate,
+      required DateTime updatedAt,
+      List<GroupEventMember> members = const [],
+      String? currency,
+    }) {
+      return GroupEvent(
+        id: id,
+        groupId: 10,
+        name: name,
+        emoji: emoji,
+        status: status,
+        startDate: startDate,
+        endDate: endDate,
+        currency: currency,
+        createdBy: 'me',
+        createdAt: updatedAt,
+        updatedAt: updatedAt,
+        members: members,
+      );
+    }
+
+    test('filterEventsForQuickExpense filters membership and sorts live first',
+        () {
+      final now = DateTime(2026, 12, 27);
+      final live = makeEvent(
+        id: 1,
+        name: 'Goa Trip',
+        emoji: '🏖️',
+        startDate: DateTime(2026, 12, 25),
+        endDate: DateTime(2026, 12, 30),
+        updatedAt: DateTime(2026, 12, 26),
+        members: const [
+          GroupEventMember(userId: 'me'),
+          GroupEventMember(userId: 'alice'),
+        ],
+      );
+      final activeOlder = makeEvent(
+        id: 2,
+        name: 'Weekend Dinner',
+        updatedAt: DateTime(2026, 12, 20),
+        members: const [
+          GroupEventMember(userId: 'me'),
+          GroupEventMember(userId: 'alice'),
+        ],
+      );
+      final ended = makeEvent(
+        id: 3,
+        name: 'Manali',
+        status: GroupEvent.statusEnded,
+        updatedAt: DateTime(2026, 12, 27),
+        members: const [
+          GroupEventMember(userId: 'me'),
+          GroupEventMember(userId: 'alice'),
+        ],
+      );
+      final archived = makeEvent(
+        id: 4,
+        name: 'Old Trip',
+        status: GroupEvent.statusArchived,
+        updatedAt: DateTime(2026, 12, 27),
+        members: const [
+          GroupEventMember(userId: 'me'),
+          GroupEventMember(userId: 'alice'),
+        ],
+      );
+      final withoutAlice = makeEvent(
+        id: 5,
+        name: 'Bob Only',
+        updatedAt: DateTime(2026, 12, 27),
+        members: const [
+          GroupEventMember(userId: 'me'),
+          GroupEventMember(userId: 'bob'),
+        ],
+      );
+      final withoutMe = makeEvent(
+        id: 6,
+        name: 'Not Mine',
+        updatedAt: DateTime(2026, 12, 27),
+        members: const [
+          GroupEventMember(userId: 'alice'),
+          GroupEventMember(userId: 'bob'),
+        ],
+      );
+
+      final all = [
+        archived,
+        ended,
+        activeOlder,
+        live,
+        live, // duplicate id
+        withoutAlice,
+        withoutMe,
+      ];
+
+      final forAlice = EventProvider.filterEventsForQuickExpense(
+        all,
+        currentUserId: 'me',
+        friendIds: {'alice'},
+        now: now,
+      );
+      expect(forAlice.map((e) => e.id).toList(), [1, 2, 3]);
+
+      final forPersonal = EventProvider.filterEventsForQuickExpense(
+        all,
+        currentUserId: 'me',
+        now: now,
+      );
+      expect(forPersonal.map((e) => e.id).toList(), [1, 5, 2, 3]);
+
+      final customFriend = makeEvent(
+        id: 7,
+        name: 'Flatmate',
+        updatedAt: DateTime(2026, 12, 27),
+        members: const [
+          GroupEventMember(userId: 'me'),
+          GroupEventMember(userId: 'cf-1', isCustom: true),
+        ],
+      );
+      final forCustom = EventProvider.filterEventsForQuickExpense(
+        [customFriend, live],
+        currentUserId: 'me',
+        friendIds: {'cf-1'},
+        now: now,
+      );
+      expect(forCustom.map((e) => e.id).toList(), [7]);
+    });
+
+    testWidgets('QuickExpenseEventChips selects and toggles off an event',
+        (tester) async {
+      final ev1 = makeEvent(
+        id: 11,
+        name: 'Goa',
+        emoji: '🏖️',
+        currency: 'USD',
+        updatedAt: DateTime(2026, 12, 27),
+      );
+      final ev2 = makeEvent(
+        id: 12,
+        name: 'Brunch',
+        updatedAt: DateTime(2026, 12, 26),
+      );
+
+      GroupEvent? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => QuickExpenseEventChips(
+                events: [ev1, ev2],
+                selectedEventId: selected?.id,
+                onSelected: (value) => setState(() => selected = value),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('🏖️ Goa'), findsOneWidget);
+      expect(find.text('Brunch'), findsOneWidget);
+
+      await tester.tap(find.text('🏖️ Goa'));
+      await tester.pumpAndSettle();
+      expect(selected?.id, 11);
+
+      await tester.tap(find.text('🏖️ Goa'));
+      await tester.pumpAndSettle();
+      expect(selected, isNull);
+    });
+
+    testWidgets(
+        'FriendQuickActionModal pre-selects initialEvent chip and currency',
+        (tester) async {
+      final ev = makeEvent(
+        id: 21,
+        name: 'Tokyo Trip',
+        emoji: '🗼',
+        currency: 'USD',
+        updatedAt: DateTime(2026, 12, 27),
+      );
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<CurrencyProvider>(
+          create: (_) => CurrencyProvider(),
+          child: MaterialApp(
+            home: Scaffold(
+              body: FriendQuickActionModal(
+                friend: const {
+                  'id': 'u-alice',
+                  'full_name': 'Alice',
+                  'username': 'alice',
+                  'is_custom': false,
+                },
+                initialEvent: ev,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final chipFinder = find.widgetWithText(FilterChip, '🗼 Tokyo Trip');
+      expect(chipFinder, findsOneWidget);
+      final chip = tester.widget<FilterChip>(chipFinder);
+      expect(chip.selected, isTrue);
+      // Amount input adopts the selected event's currency symbol ($).
+      expect(find.text('\$ '), findsOneWidget);
+
+      // Tapping the chip deselects the event and reverts to default INR symbol.
+      await tester.tap(chipFinder);
+      await tester.pump();
+      expect(tester.widget<FilterChip>(chipFinder).selected, isFalse);
+      expect(find.text('₹ '), findsOneWidget);
     });
   });
 }

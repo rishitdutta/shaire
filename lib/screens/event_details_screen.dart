@@ -23,6 +23,7 @@ import '../theme/theme.dart';
 import '../widgets/add_group_friend_button.dart';
 import '../widgets/category_breakdown_list.dart';
 import '../widgets/create_event_sheet.dart';
+import '../widgets/friend_quick_action_modal.dart';
 import '../widgets/loading_spinner.dart';
 import '../widgets/paid_breakdown_pie_card.dart';
 import '../widgets/receipt_scanner_section.dart';
@@ -229,6 +230,37 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
     return 'Until ${DateFormat('MMM d, yyyy').format(e!)}';
   }
 
+  void _openQuickExpenseForMember(
+    EventDetailsData data,
+    GroupEventMember member,
+  ) {
+    final evWithMembers = data.event.copyWith(members: data.members);
+    if (member.userId == _currentUserId) {
+      FriendQuickActionModal.showPersonal(
+        context,
+        initialEvent: evWithMembers,
+        onExpenseAdded: () {
+          if (mounted) _loadAll(force: true);
+        },
+      );
+      return;
+    }
+
+    FriendQuickActionModal.show(
+      context,
+      friend: {
+        'id': member.userId,
+        'full_name': member.displayName,
+        if (!member.isCustom) 'username': member.username ?? 'member',
+        'is_custom': member.isCustom,
+      },
+      initialEvent: evWithMembers,
+      onExpenseAdded: () {
+        if (mounted) _loadAll(force: true);
+      },
+    );
+  }
+
   void _showMembersSheet(EventDetailsData data) {
     final theme = Theme.of(context);
     final ev = data.event;
@@ -244,11 +276,23 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
-                child: Text(
-                  '${ev.displayLabel} · ${data.members.length} Going',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${ev.displayLabel} · ${data.members.length} Going',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Hold anyone to add a quick expense',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               Flexible(
@@ -260,6 +304,12 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
                     final isMe = m.userId == _currentUserId;
                     final colors = AppPalette.avatarColors(context, m.userId);
                     return ListTile(
+                      onLongPress: () {
+                        HapticFeedback.lightImpact();
+                        Navigator.pop(ctx);
+                        if (!mounted) return;
+                        _openQuickExpenseForMember(data, m);
+                      },
                       leading: CircleAvatar(
                         backgroundColor: colors.background,
                         backgroundImage:
@@ -965,7 +1015,8 @@ class _EventDetailsScreenState extends State<EventDetailsScreen>
                   onTap: () => _showMembersSheet(data),
                   borderRadius: BorderRadius.circular(12),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [

@@ -175,6 +175,76 @@ class EventProvider with ChangeNotifier {
     return eventsForGroup(groupId).where((e) => e.isLiveAt(ref)).toList();
   }
 
+  /// All loaded events across every group the user belongs to.
+  List<GroupEvent> get allLoadedEvents => [
+        for (final list in _eventsByGroup.values) ...list,
+      ];
+
+  /// Returns non-archived events eligible for a quick expense involving
+  /// [currentUserId] and optionally [friendIds].
+  ///
+  /// Sorted with live events first, then active events, then ended events,
+  /// ordered by most recently updated within each group.
+  static List<GroupEvent> filterEventsForQuickExpense(
+    Iterable<GroupEvent> events, {
+    String? currentUserId,
+    Set<String>? friendIds,
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    final normalizedFriends = friendIds
+        ?.map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final seen = <int>{};
+    final result = <GroupEvent>[];
+
+    for (final ev in events) {
+      if (ev.isArchived) continue;
+      if (!seen.add(ev.id)) continue;
+
+      if (ev.members.isNotEmpty) {
+        if (currentUserId != null &&
+            currentUserId.isNotEmpty &&
+            !ev.hasMember(currentUserId)) {
+          continue;
+        }
+        if (normalizedFriends != null && normalizedFriends.isNotEmpty) {
+          if (!normalizedFriends.any(ev.hasMember)) continue;
+        }
+      }
+      result.add(ev);
+    }
+
+    int bucket(GroupEvent e) {
+      if (e.isLiveAt(ref)) return 0;
+      if (e.isActive && !e.isOver) return 1;
+      return 2;
+    }
+
+    result.sort((a, b) {
+      final byBucket = bucket(a).compareTo(bucket(b));
+      if (byBucket != 0) return byBucket;
+      final byUpdated = b.updatedAt.compareTo(a.updatedAt);
+      if (byUpdated != 0) return byUpdated;
+      return b.id.compareTo(a.id);
+    });
+    return result;
+  }
+
+  /// Loaded non-archived events eligible for a quick expense.
+  List<GroupEvent> eventsForQuickExpense({
+    String? userId,
+    Set<String>? friendIds,
+    DateTime? now,
+  }) =>
+      filterEventsForQuickExpense(
+        allLoadedEvents,
+        currentUserId: userId ?? currentUserId,
+        friendIds: friendIds,
+        now: now,
+      );
+
   /// Live events in [groupId] that [userId] belongs to (for Add Expense auto-tag).
   List<GroupEvent> liveEventsForUserInGroup(int groupId, String? userId,
       {DateTime? now}) {

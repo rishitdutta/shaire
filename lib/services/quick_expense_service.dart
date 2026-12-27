@@ -44,6 +44,8 @@ class QuickExpenseService {
     required String currencySymbol,
     bool splitEqually = false,
     int categoryId = 7,
+    int? eventId,
+    int? groupId,
     DateTime? date,
   }) async {
     final user = _supabase.auth.currentUser;
@@ -86,6 +88,8 @@ class QuickExpenseService {
       'date': effectiveDate.toIso8601String(),
       'split_type': splitEqually ? 'equal' : 'exact',
       'category_id': categoryId,
+      if (eventId != null) 'event_id': eventId,
+      if (groupId != null) 'group_id': groupId,
     };
 
     // 2. Save the expense and both participant rows in one transaction.
@@ -142,8 +146,15 @@ class QuickExpenseService {
     DataCache.instance.invalidate('overall_balances');
     DataCache.instance.invalidate(BalanceService.cacheKey);
     DataCache.instance.invalidate('friends_and_requests');
+    if (eventId != null) {
+      DataCache.instance.invalidate('event_details_$eventId');
+      if (groupId != null) {
+        DataCache.instance.invalidate('group_events_$groupId');
+      }
+      DataCache.instance.invalidate('my_group_events');
+    }
     LoggerService.info(
-        'Quick expense $expenseId created with $friendName ($amount, splitEqually=$splitEqually)');
+        'Quick expense $expenseId created with $friendName ($amount, splitEqually=$splitEqually, eventId=$eventId)');
     return true;
   }
 
@@ -154,6 +165,8 @@ class QuickExpenseService {
     required String description,
     required String currencyCode,
     int categoryId = 7,
+    int? eventId,
+    int? groupId,
     DateTime? date,
     String? clientId,
   }) async {
@@ -174,6 +187,8 @@ class QuickExpenseService {
       'split_type': 'exact',
       'kind': 'expense',
       'category_id': categoryId,
+      if (eventId != null) 'event_id': eventId,
+      if (groupId != null) 'group_id': groupId,
     };
 
     final int expenseId = await ExpenseWriteService.save(
@@ -190,8 +205,15 @@ class QuickExpenseService {
     );
 
     DataCache.instance.invalidate('expenses');
+    if (eventId != null) {
+      DataCache.instance.invalidate('event_details_$eventId');
+      if (groupId != null) {
+        DataCache.instance.invalidate('group_events_$groupId');
+      }
+      DataCache.instance.invalidate('my_group_events');
+    }
     LoggerService.info(
-        'Personal quick expense $expenseId created ($roundedAmount $currencyCode)');
+        'Personal quick expense $expenseId created ($roundedAmount $currencyCode, eventId=$eventId)');
     return expenseId;
   }
 }
