@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'screens/home_screen.dart';
 import 'screens/groups_screen.dart';
 import 'screens/add_expense_screen.dart';
@@ -29,6 +32,7 @@ import 'services/offline_queue_service.dart';
 import 'services/realtime_service.dart';
 import 'services/session_service.dart';
 import 'widgets/notifications_sheet.dart';
+import 'services/crash_report_service.dart';
 import 'services/deep_link_service.dart';
 import 'services/env_config.dart';
 import 'services/local_notification_service.dart';
@@ -43,6 +47,10 @@ const double kWideLayoutBreakpoint = 720;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Install crash & restart diagnostics early so startup or camera process
+  // death logs are persisted before the app renders its first frame.
+  await CrashReportService.instance.init();
 
   await EnvConfig.load();
   final supabaseUrl = EnvConfig.supabaseUrl;
@@ -381,7 +389,65 @@ class _MainScreenState extends State<MainScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       DeepLinkService.instance.registerHandler(_handleWidgetAction);
+      unawaited(_flushCrashReportsAndRecoverCamera());
     });
+  }
+
+  Future<void> _flushCrashReportsAndRecoverCamera() async {
+    try {
+      // 1. On Android, check if the OS killed Shaire while the external camera
+      //    app was open (common on OxygenOS/OnePlus) and handed back the photo.
+      if (!kIsWeb && Platform.isAndroid) {
+        final picker = ImagePicker();
+        final lost = await picker.retrieveLostData();
+        if (!lost.isEmpty && lost.file != null) {
+          final path = lost.file!.path;
+          int? sizeBytes;
+          try {
+            sizeBytes = await File(path).length();
+          } catch (_) {}
+          await CrashReportService.instance.recordRecoveredCameraPhoto(
+            path: path,
+            fileSizeBytes: sizeBytes,
+          );
+          if (mounted) {
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Recovered your receipt photo after Android restarted the app.',
+                ),
+              ),
+            );
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => AddExpenseScreen(
+                  resumeDraft: true,
+                  recoveredReceiptPath: path,
+                ),
+              ),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      LoggerService.warning('Lost camera data recovery check failed: $e');
+    }
+
+    try {
+      final sent = await CrashReportService.instance.flushPendingReports();
+      if (sent > 0 && mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Sent diagnostic logs from the last crash to help improve Shaire.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      LoggerService.warning('Crash report flush failed: $e');
+    }
   }
 
   @override

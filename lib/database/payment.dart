@@ -38,10 +38,10 @@ class Payment {
       amount: (json['amount'] as num).toDouble(), // Ensure double conversion
       currency: json['currency'],
       paymentMethod: json['payment_method'],
-      paymentDate: DateTime.parse(json['payment_date']),
+      paymentDate: DateTime.parse(json['payment_date']).toLocal(),
       notes: json['notes'],
       status: json['status'],
-      createdAt: DateTime.parse(json['created_at']),
+      createdAt: DateTime.parse(json['created_at']).toLocal(),
     );
   }
 
@@ -54,10 +54,10 @@ class Payment {
       'amount': amount,
       'currency': currency,
       'payment_method': paymentMethod,
-      'payment_date': paymentDate.toIso8601String(),
+      'payment_date': paymentDate.toUtc().toIso8601String(),
       'notes': notes,
       'status': status,
-      'created_at': createdAt.toIso8601String(),
+      'created_at': createdAt.toUtc().toIso8601String(),
     };
   }
 }
@@ -153,7 +153,7 @@ class PaymentService {
       'amount': amount,
       'currency': currency,
       'payment_method': paymentMethod,
-      'payment_date': DateTime.now().toIso8601String(),
+      'payment_date': DateTime.now().toUtc().toIso8601String(),
       'status': 'completed',
       'notes': notes,
     };

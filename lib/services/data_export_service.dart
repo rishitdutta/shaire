@@ -93,7 +93,7 @@ class DataExportService {
 
     for (final p in legacyPayments) {
       final rawDate = p['payment_date']?.toString();
-      final dt = rawDate != null ? DateTime.tryParse(rawDate) : null;
+      final dt = rawDate != null ? DateTime.tryParse(rawDate)?.toLocal() : null;
       final amt = p['amount'] is num
           ? (p['amount'] as num).toDouble()
           : (double.tryParse(p['amount']?.toString() ?? '') ?? 0.0);

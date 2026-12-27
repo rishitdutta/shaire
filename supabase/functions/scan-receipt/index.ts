@@ -16,12 +16,23 @@
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024; // decoded size
 
+const ALLOWED_CATEGORIES = [
+  "Food & Drinks",
+  "Transportation",
+  "Entertainment",
+  "Shopping",
+  "Utilities",
+  "Rent",
+  "Other",
+] as const;
+
 const RECEIPT_PROMPT = `
 You are an expert at extracting information from receipts and bills.
 Analyze the provided image and extract the following information:
 - Merchant name (restaurant or store name)
 - Date of purchase (YYYY-MM-DD format)
 - Total amount
+- Category of the expense (pick the single best match from the allowed list below based on the merchant and items)
 - All items purchased with their individual amounts and types
 
 Return the information in a JSON format with the following structure:
@@ -29,12 +40,22 @@ Return the information in a JSON format with the following structure:
   "merchant_name": "RESTAURANT NAME",
   "date": "YYYY-MM-DD",
   "total_amount": 45.67,
+  "category": "Food & Drinks",
   "items": [
     { "description": "Item name", "amount": 12.99, "type": "item" },
     { "description": "Tax", "amount": 1.99, "type": "tax" },
     { "description": "Discount", "amount": 2.50, "type": "discount" }
   ]
 }
+
+For the "category" field, use ONLY one of these exact values:
+- "Food & Drinks": restaurants, cafes, bakeries, bars, food delivery, snacks, drinks, groceries/meals
+- "Transportation": cabs, rideshares, fuel/gas, parking, tolls, transit, trains, buses, flights
+- "Entertainment": movies, concerts, games, streaming, events, nightlife/activities
+- "Shopping": clothing, electronics, retail stores, online shopping, household items, pharmacy/personal care
+- "Utilities": electricity, water, gas, internet, mobile/phone bills, subscriptions
+- "Rent": house/apartment rent, maintenance, lease/deposit payments
+- "Other": anything that does not clearly fit the categories above
 
 For the "type" field, use one of the following values:
 - "item": For regular menu items or products
@@ -118,7 +139,13 @@ Deno.serve(async (req) => {
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("not an object");
     }
-    return json(parsed);
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.category === "string") {
+      const lower = record.category.trim().toLowerCase();
+      const matched = ALLOWED_CATEGORIES.find((c) => c.toLowerCase() === lower);
+      record.category = matched ?? null;
+    }
+    return json(record);
   } catch (e) {
     console.error("Unparseable Gemini output", e);
     return json({ error: "Could not read the receipt" }, 502);

@@ -104,7 +104,8 @@ class ExpenseDraft {
       totalAmount: (json['totalAmount'] as num?)?.toDouble(),
       category: json['category'] as String?,
       date: json['date'] != null
-          ? DateTime.tryParse(json['date'] as String) ?? DateTime.now()
+          ? DateTime.tryParse(json['date'] as String)?.toLocal() ??
+              DateTime.now()
           : DateTime.now(),
       splitType: json['splitType'] as String? ?? 'equal',
       selectedContacts: (json['selectedContacts'] as List?)
@@ -149,7 +150,8 @@ class ExpenseDraft {
       splitExtrasProportionally:
           json['splitExtrasProportionally'] as bool? ?? true,
       lastUpdated: json['lastUpdated'] != null
-          ? DateTime.tryParse(json['lastUpdated'] as String) ?? DateTime.now()
+          ? DateTime.tryParse(json['lastUpdated'] as String)?.toLocal() ??
+              DateTime.now()
           : DateTime.now(),
     );
   }

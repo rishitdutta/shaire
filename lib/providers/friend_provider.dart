@@ -1149,7 +1149,7 @@ class FriendProvider with ChangeNotifier {
           'to_user_id': youPaid > 0 ? targetUserId : userId,
           'amount': amount,
           'currency': currency,
-          'payment_date': date.toIso8601String(),
+          'payment_date': date.toUtc().toIso8601String(),
           'notes': desc,
         });
       }
@@ -1225,7 +1225,7 @@ class FriendProvider with ChangeNotifier {
               friendShare: friendShare,
               youPaid: youPaid,
               friendPaid: friendPaid,
-              date: DateTime.tryParse(row['date']?.toString() ?? '') ??
+              date: DateTime.tryParse(row['date']?.toString() ?? '')?.toLocal() ??
                   DateTime.now(),
               creatorName: row['creator_name']?.toString(),
               explicitPayerName: row['payer_name']?.toString(),
@@ -1312,7 +1312,7 @@ class FriendProvider with ChangeNotifier {
               friendShare: friendShare,
               youPaid: youPaid,
               friendPaid: friendPaid,
-              date: DateTime.parse(e['date'] as String),
+              date: DateTime.parse(e['date'] as String).toLocal(),
               creatorName: e['creator_name']?.toString(),
               isSettlement: isSettlement,
               currency: (e['currency']?.toString() ?? '').isNotEmpty
@@ -1389,7 +1389,7 @@ class FriendProvider with ChangeNotifier {
                 friendShare: friendShare,
                 youPaid: youPaid,
                 friendPaid: friendPaid,
-                date: DateTime.tryParse(exp['date']?.toString() ?? '') ??
+                date: DateTime.tryParse(exp['date']?.toString() ?? '')?.toLocal() ??
                     DateTime.now(),
                 creatorName: cName,
                 isSettlement: isSettlement,
@@ -1448,7 +1448,7 @@ class FriendProvider with ChangeNotifier {
           payments.add(Map<String, dynamic>.from(p));
 
           final pDate =
-              DateTime.tryParse(p['payment_date']?.toString() ?? '') ??
+              DateTime.tryParse(p['payment_date']?.toString() ?? '')?.toLocal() ??
                   DateTime.now();
           final note = p['notes']?.toString().trim();
           final desc = (note != null && note.isNotEmpty)
@@ -1543,7 +1543,7 @@ class FriendProvider with ChangeNotifier {
             CurrencyBalances.add(netByCurrency, expCurrency, netImpact);
 
             final grp = exp['groups'] as Map<String, dynamic>?;
-            final dt = DateTime.tryParse(exp['date']?.toString() ?? '') ??
+            final dt = DateTime.tryParse(exp['date']?.toString() ?? '')?.toLocal() ??
                 DateTime.now();
             final payerName = (youPaid > 0.01 && friendPaid > 0.01)
                 ? 'You & $friendDisplayName'
@@ -1600,8 +1600,8 @@ class FriendProvider with ChangeNotifier {
         if (seenOnlineIds.isNotEmpty) {
           CurrencyBalances.add(netByCurrency, home, netImpact);
         }
-        final dateIso = ce['date']?.toString() ?? DateTime.now().toIso8601String();
-        final dt = DateTime.tryParse(dateIso) ?? DateTime.now();
+        final dateIso = ce['date']?.toString() ?? DateTime.now().toUtc().toIso8601String();
+        final dt = DateTime.tryParse(dateIso)?.toLocal() ?? DateTime.now();
         expenses.add({
           'id': eid,
           'description': ce['description'] ?? 'Expense',

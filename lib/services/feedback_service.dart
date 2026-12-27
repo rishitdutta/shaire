@@ -97,6 +97,7 @@ class FeedbackService {
     required String category,
     required String message,
     bool includeLogs = true,
+    String? logsOverride,
     String? clientId,
     SupabaseClient? client,
   }) async {
@@ -105,6 +106,7 @@ class FeedbackService {
       category: category,
       message: message,
       includeLogs: includeLogs,
+      logsOverride: logsOverride,
       appVersion: appVersion,
       clientId: clientId,
     );

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/expense_category.dart';
+import 'expense_write_service.dart';
 import 'logger_service.dart';
 
 /// Reads receipts into structured bill data.
@@ -104,6 +106,116 @@ class BillService {
       cleaned = cleaned.substring(0, cleaned.length - 3);
     }
     return cleaned.trim();
+  }
+
+  /// Maps a scanned receipt `category` string to an [ExpenseCategory].
+  /// Returns `null` when missing/empty or unrecognized so callers can fall back
+  /// to local keyword guessing.
+  static ExpenseCategory? parseCategory(dynamic raw) {
+    final text = raw?.toString().trim().toLowerCase() ?? '';
+    if (text.isEmpty) return null;
+
+    for (final cat in ExpenseCategory.values) {
+      if (cat.label.toLowerCase() == text || cat.name.toLowerCase() == text) {
+        return cat;
+      }
+    }
+
+    if (text.contains('food') ||
+        text.contains('drink') ||
+        text.contains('dining') ||
+        text.contains('restaurant') ||
+        text.contains('cafe') ||
+        text.contains('coffee') ||
+        text.contains('meal') ||
+        text.contains('bakery') ||
+        text.contains('bar') ||
+        text.contains('grocer')) {
+      return ExpenseCategory.food;
+    }
+    if (text.contains('transport') ||
+        text.contains('travel') ||
+        text.contains('transit') ||
+        text.contains('taxi') ||
+        text.contains('cab') ||
+        text.contains('fuel') ||
+        text.contains('gas') ||
+        text.contains('parking') ||
+        text.contains('flight') ||
+        text.contains('rail') ||
+        text.contains('train') ||
+        text.contains('bus')) {
+      return ExpenseCategory.transportation;
+    }
+    if (text.contains('entertain') ||
+        text.contains('movie') ||
+        text.contains('cinema') ||
+        text.contains('concert') ||
+        text.contains('event') ||
+        text.contains('game') ||
+        text.contains('leisure')) {
+      return ExpenseCategory.entertainment;
+    }
+    if (text.contains('shop') ||
+        text.contains('retail') ||
+        text.contains('cloth') ||
+        text.contains('apparel') ||
+        text.contains('electron') ||
+        text.contains('store') ||
+        text.contains('market') ||
+        text.contains('pharmacy') ||
+        text.contains('medical') ||
+        text.contains('health')) {
+      return ExpenseCategory.shopping;
+    }
+    if (text.contains('utilit') ||
+        text.contains('electric') ||
+        text.contains('water') ||
+        text.contains('internet') ||
+        text.contains('wifi') ||
+        text.contains('phone') ||
+        text.contains('telecom') ||
+        text.contains('mobile') ||
+        text.contains('bill') ||
+        text.contains('subscription')) {
+      return ExpenseCategory.utilities;
+    }
+    if (text.contains('rent') ||
+        text.contains('housing') ||
+        text.contains('lease') ||
+        text.contains('mortgage')) {
+      return ExpenseCategory.rent;
+    }
+    if (text == 'other' || text == 'misc' || text == 'miscellaneous') {
+      return ExpenseCategory.other;
+    }
+    return null;
+  }
+
+  /// Parses a receipt date string while preserving the time-of-day from
+  /// [currentDate] (or [fallbackNow]) when the receipt only provides a calendar
+  /// date like `YYYY-MM-DD`, preventing UTC-midnight -> 5:30 AM IST shifts.
+  static DateTime? parseReceiptDate(
+    String? rawDate,
+    DateTime currentDate, {
+    DateTime? fallbackNow,
+  }) {
+    final trimmed = rawDate?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final parsed = DateTime.tryParse(trimmed);
+    if (parsed == null) return null;
+
+    final hasTime = trimmed.contains('T') ||
+        trimmed.contains('t') ||
+        trimmed.contains(':');
+    if (hasTime) {
+      return parsed.toLocal();
+    }
+    return ExpenseWriteService.combineDateWithTime(
+      parsed,
+      currentDate,
+      fallbackNow: fallbackNow,
+    );
   }
 
   Future<bool> checkServerHealth() async {

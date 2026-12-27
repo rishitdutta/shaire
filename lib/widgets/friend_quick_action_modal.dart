@@ -301,7 +301,8 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
       lastDate: DateTime.now(),
     );
     if (picked != null && mounted) {
-      setState(() => _selectedDate = picked);
+      setState(() => _selectedDate =
+          ExpenseWriteService.combineDateWithTime(picked, _selectedDate));
     }
   }
 
@@ -411,7 +412,7 @@ class _FriendQuickActionModalState extends State<FriendQuickActionModal> {
                 'description': desc,
                 'total_amount': rounded,
                 'currency': currencyCode,
-                'date': _selectedDate.toIso8601String(),
+                'date': _selectedDate.toUtc().toIso8601String(),
                 'split_type': 'exact',
                 'kind': 'expense',
                 'category_id': _category.id,

@@ -888,7 +888,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
         // 1. Record settlement as an expense + participants so it appears
         //    in all expense lists, supports delete/multi-select, and stays in
         //    sync across Home, Friend, and Group screens.
-        final now = DateTime.now().toIso8601String();
+        final now = DateTime.now().toUtc().toIso8601String();
         final client = Supabase.instance.client;
         final actorName =
             app_notif.NotificationService.currentUserDisplayName(client);
@@ -1416,6 +1416,7 @@ class _FriendDetailsScreenState extends State<FriendDetailsScreen>
                               final pAmt = p['amount'] is num ? (p['amount'] as num).toDouble() : (double.tryParse(p['amount'].toString()) ?? 0.0);
                               final pDate = p['payment_date'] != null
                                   ? DateTime.parse(p['payment_date'] as String)
+                                      .toLocal()
                                   : null;
                               final settlementColor = isPayer
                                   ? AppSemanticColors.negative(context)

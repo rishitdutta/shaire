@@ -528,7 +528,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen>
     setState(() => _loading = true);
 
     try {
-      final now = DateTime.now().toIso8601String();
+      final now = DateTime.now().toUtc().toIso8601String();
       final client = Supabase.instance.client;
       // Expense + both participant rows in one transaction.
       final expId = await ExpenseWriteService.save(

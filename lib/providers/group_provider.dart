@@ -531,8 +531,8 @@ class GroupProvider with ChangeNotifier {
         'desc': e['description'],
         'amount': e['total_amount'],
         'when': e['date'] != null
-            ? DateTime.parse(e['date'])
-            : DateTime.parse(e['created_at']),
+            ? DateTime.parse(e['date']).toLocal()
+            : DateTime.parse(e['created_at']).toLocal(),
         'actor': creator['full_name'] ?? creator['username'] ?? 'Unknown',
         'expense': Expense.fromJson(e),
       });

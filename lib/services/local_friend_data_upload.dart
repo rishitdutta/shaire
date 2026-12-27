@@ -163,9 +163,8 @@ class LocalFriendDataUpload {
             'currency': (anchor?['currency']?.toString().isNotEmpty ?? false)
                 ? anchor!['currency']
                 : home,
-            'date': (r['date'] ?? anchor?['date'] ??
-                    DateTime.now().toIso8601String())
-                .toString(),
+            'date': ExpenseWriteService.normalizeDateIso(
+                r['date'] ?? anchor?['date']),
             'group_id': reuseAnchor ? anchor['group_id'] : null,
             'category_id': (reuseAnchor ? anchor['category_id'] : null) ?? 7,
             'split_type': 'exact',
@@ -206,7 +205,7 @@ class LocalFriendDataUpload {
               'description': 'Earlier balance with $friendName',
               'total_amount': amount,
               'currency': home,
-              'date': DateTime.now().toIso8601String(),
+              'date': DateTime.now().toUtc().toIso8601String(),
               'category_id': 7,
               'split_type': 'exact',
               'kind': Expense.kindExpense,

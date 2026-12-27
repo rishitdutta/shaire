@@ -30,6 +30,45 @@ class ExpenseWriteService {
     'kind',
   };
 
+  /// Converts a [DateTime] or ISO-8601 string to a UTC ISO-8601 timestamp with
+  /// an explicit `Z` suffix so PostgreSQL `timestamptz` never treats a local
+  /// wall-clock string as UTC (which shifts IST dates by +5:30 / shows 5:30 AM
+  /// for midnight dates).
+  static String normalizeDateIso(dynamic value) {
+    if (value is DateTime) return value.toUtc().toIso8601String();
+    final str = value?.toString().trim() ?? '';
+    if (str.isEmpty) return DateTime.now().toUtc().toIso8601String();
+    final parsed = DateTime.tryParse(str);
+    if (parsed == null) return str;
+    return parsed.toUtc().toIso8601String();
+  }
+
+  /// Combines the calendar date from [datePart] with the time-of-day from
+  /// [timeSource] (or [fallbackNow] when [timeSource] is exact midnight).
+  static DateTime combineDateWithTime(
+    DateTime datePart,
+    DateTime timeSource, {
+    DateTime? fallbackNow,
+  }) {
+    final localSource = timeSource.toLocal();
+    final isMidnight = localSource.hour == 0 &&
+        localSource.minute == 0 &&
+        localSource.second == 0 &&
+        localSource.millisecond == 0 &&
+        localSource.microsecond == 0;
+    final t = isMidnight ? (fallbackNow ?? DateTime.now()).toLocal() : localSource;
+    return DateTime(
+      datePart.year,
+      datePart.month,
+      datePart.day,
+      t.hour,
+      t.minute,
+      t.second,
+      t.millisecond,
+      t.microsecond,
+    );
+  }
+
   /// Creates (when [expenseId] is null) or replaces an expense and all of its
   /// participants. Returns the expense id. Throws on failure.
   ///
@@ -47,6 +86,9 @@ class ExpenseWriteService {
       for (final e in expense.entries)
         if (_expenseColumns.contains(e.key)) e.key: e.value,
     };
+    if (payload.containsKey('date') && payload['date'] != null) {
+      payload['date'] = normalizeDateIso(payload['date']);
+    }
     final rows = [
       for (final p in participants)
         {
@@ -92,7 +134,7 @@ class ExpenseWriteService {
     List<Map<String, dynamic>> rows,
     int? expenseId,
   ) async {
-    final now = DateTime.now().toIso8601String();
+    final now = DateTime.now().toUtc().toIso8601String();
     // A database without the RPC also predates the kind & event_id columns.
     payload = Map.of(payload)
       ..remove('kind')

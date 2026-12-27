@@ -46,8 +46,9 @@ class Expense {
       description: json['description'] ?? '',
       totalAmount: (json['total_amount'] ?? 0.0).toDouble(),
       currency: json['currency'] ?? 'INR',
-      date:
-          json['date'] != null ? DateTime.parse(json['date']) : DateTime.now(),
+      date: json['date'] != null
+          ? DateTime.parse(json['date']).toLocal()
+          : DateTime.now(),
       createdBy: json['created_by'] ?? '',
       updatedBy: json['updated_by']?.toString(),
       groupId: json['group_id'],
@@ -57,10 +58,10 @@ class Expense {
       splitType: json['split_type'] ?? 'equal',
       kind: json['kind']?.toString(),
       createdAt: json['created_at'] != null
-          ? DateTime.parse(json['created_at'])
+          ? DateTime.parse(json['created_at']).toLocal()
           : DateTime.now(),
       updatedAt: json['updated_at'] != null
-          ? DateTime.parse(json['updated_at'])
+          ? DateTime.parse(json['updated_at']).toLocal()
           : DateTime.now(),
     );
   }
@@ -71,7 +72,7 @@ class Expense {
       'description': description,
       'total_amount': totalAmount,
       'currency': currency,
-      'date': date.toIso8601String(),
+      'date': date.toUtc().toIso8601String(),
       'created_by': createdBy,
       if (updatedBy != null) 'updated_by': updatedBy,
       'group_id': groupId,
@@ -80,8 +81,8 @@ class Expense {
       'receipt_image_url': receiptImageUrl,
       'split_type': splitType,
       if (kind != null) 'kind': kind,
-      'created_at': createdAt.toIso8601String(),
-      'updated_at': updatedAt.toIso8601String(),
+      'created_at': createdAt.toUtc().toIso8601String(),
+      'updated_at': updatedAt.toUtc().toIso8601String(),
     };
   }
 

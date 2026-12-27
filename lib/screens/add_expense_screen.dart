@@ -22,6 +22,7 @@ import '../providers/user_provider.dart';
 import '../services/amount_calculator.dart';
 import '../services/balance_service.dart';
 import '../services/bill_service.dart';
+import '../services/crash_report_service.dart';
 import '../services/data_cache.dart';
 import '../services/expense_draft_service.dart';
 import '../services/custom_friend_identity.dart';
@@ -59,6 +60,7 @@ class AddExpenseScreen extends StatefulWidget {
   final List<Map<String, dynamic>>? initialParticipants;
   final bool initialScanReceipt;
   final bool initialPersonalMode;
+  final String? recoveredReceiptPath;
 
   const AddExpenseScreen({
     super.key,
@@ -75,6 +77,7 @@ class AddExpenseScreen extends StatefulWidget {
     this.initialParticipants,
     this.initialScanReceipt = false,
     this.initialPersonalMode = false,
+    this.recoveredReceiptPath,
   });
 
   @override
@@ -556,14 +559,28 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           (widget.initialSelectedFriends?.isEmpty ?? true)) {
         _isPersonal = true;
       }
-      _checkAndLoadDraft();
+      if (widget.recoveredReceiptPath != null) {
+        unawaited(_restoreDraftThenProcessReceipt(widget.recoveredReceiptPath!));
+      } else {
+        _checkAndLoadDraft();
+      }
     }
 
-    if (widget.initialScanReceipt) {
+    if (widget.recoveredReceiptPath != null && widget.editingExpense != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _processReceiptFile(File(widget.recoveredReceiptPath!));
+      });
+    } else if (widget.initialScanReceipt) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _scanReceipt();
       });
     }
+  }
+
+  Future<void> _restoreDraftThenProcessReceipt(String path) async {
+    await _checkAndLoadDraft();
+    if (!mounted) return;
+    await _processReceiptFile(File(path));
   }
 
   void _onTotalAmountFocusChanged() {
@@ -2123,7 +2140,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
 
     if (picked != null && picked != _selectedDate) {
       setState(() {
-        _selectedDate = picked;
+        _selectedDate =
+            ExpenseWriteService.combineDateWithTime(picked, _selectedDate);
       });
     }
   }
@@ -2195,9 +2213,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           'Native image compression unavailable, falling back: $e');
     }
 
-    // 2. Pure Dart fallback if native compression is not supported
+    // 2. Pure Dart fallback if native compression is not supported.
+    // Skip very large files (>10 MB) so a 50MP camera shot cannot OOM the VM.
     try {
       final bytes = await file.readAsBytes();
+      if (bytes.length > 10 * 1024 * 1024) {
+        LoggerService.warning(
+            'Skipping pure-Dart decode for large image (${bytes.length} bytes)');
+        return file;
+      }
       final image = img.decodeImage(bytes);
       if (image == null) {
         LoggerService.warning(
@@ -2219,18 +2243,60 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
   }
 
   Future<void> _getImageAndProcess(ImageSource source) async {
+    const actionName = 'camera_picker';
     try {
       final ImagePicker picker = ImagePicker();
-      final XFile? pickedFile = await picker.pickImage(source: source);
+      if (source == ImageSource.camera) {
+        // Persist draft & critical-action marker before handing control to the
+        // external camera app (OxygenOS/Android may kill backgrounded apps).
+        await _saveCurrentDraft();
+        await CrashReportService.instance.beginCriticalAction(
+          actionName,
+          meta: {'source': source.name},
+        );
+      }
+
+      final XFile? pickedFile = await picker.pickImage(
+        source: source,
+        maxWidth: 1920,
+        maxHeight: 1920,
+        imageQuality: 85,
+      );
+
+      if (source == ImageSource.camera) {
+        await CrashReportService.instance.endCriticalAction(actionName);
+      }
 
       if (pickedFile == null) return;
+      await _processReceiptFile(File(pickedFile.path));
+    } catch (e) {
+      if (source == ImageSource.camera) {
+        await CrashReportService.instance.endCriticalAction(actionName);
+      }
+      LoggerService.error('Error picking receipt image', e);
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Error reading receipt: ${e.toString().replaceAll("Exception: ", "")}'),
+            backgroundColor: AppSemanticColors.negativeFill,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
+    }
+  }
 
-      setState(() {
-        _isLoading = true;
-        _loadingMessage = 'Scanning receipt & extracting items...';
-      });
+  Future<void> _processReceiptFile(File file) async {
+    try {
+      if (mounted) {
+        setState(() {
+          _isLoading = true;
+          _loadingMessage = 'Scanning receipt & extracting items...';
+        });
+      }
 
-      final file = File(pickedFile.path);
       final fileToProcess = await _compressImage(file);
       _receiptImageFile = fileToProcess;
 
@@ -2248,16 +2314,25 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       final merchant = billResult['merchant_name'] ?? billResult['merchant'];
       if (merchant != null && merchant.toString().trim().isNotEmpty) {
         _descriptionController.text = merchant.toString().trim();
+      }
+
+      // Extract category from scan result when available, else fall back to
+      // keyword matching on the merchant name.
+      final scannedCategory = BillService.parseCategory(billResult['category']);
+      if (scannedCategory != null && !_categoryManuallySelected) {
+        _selectedCategory = scannedCategory.label;
+      } else if (merchant != null &&
+          merchant.toString().trim().isNotEmpty &&
+          !_categoryManuallySelected) {
         _guessCategory();
       }
 
-      // Extract date if available
+      // Extract date if available while preserving local time-of-day when the
+      // receipt only contains YYYY-MM-DD (avoids 00:00 UTC -> 5:30 AM IST).
       final dateStr = billResult['date']?.toString();
-      if (dateStr != null && dateStr.trim().isNotEmpty) {
-        final parsedDate = DateTime.tryParse(dateStr.trim());
-        if (parsedDate != null) {
-          _selectedDate = parsedDate;
-        }
+      final parsedDate = BillService.parseReceiptDate(dateStr, _selectedDate);
+      if (parsedDate != null) {
+        _selectedDate = parsedDate;
       }
 
       // Extract total amount if available
@@ -2330,6 +2405,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
           }
           _isLoading = false;
         });
+        _scheduleAutoSave();
 
         if (newEntries.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -3010,7 +3086,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen>
       'description': description,
       'total_amount': totalAmount,
       'currency': currencyCode,
-      'date': _selectedDate.toIso8601String(),
+      'date': _selectedDate.toUtc().toIso8601String(),
       'group_id': _activeGroupId,
       'event_id': _activeEventId,
       'category_id': _getCategoryId(_selectedCategory),
